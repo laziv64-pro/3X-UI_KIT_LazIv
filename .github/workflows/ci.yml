@@ -13,9 +13,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: ShellCheck
-        run: shellcheck -S warning -e SC1090,SC2034,SC2211 scripts/*.sh tools/release.sh
+        run: shellcheck -S warning -e SC1090,SC2034,SC2211 scripts/*.sh scripts/laziv/*.sh tools/release.sh
       - name: Python
         run: python3 -m py_compile scripts/kit-sub.py
+      - name: Диагностика сети и NAT
+        run: python3 tools/test/network_detect_test.py
       - name: Генераторы
         run: node --test tools/test/*.test.js
       - name: Проверка копии для --restore (GNU grep и bash)
