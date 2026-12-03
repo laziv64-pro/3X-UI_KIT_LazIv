@@ -197,15 +197,16 @@ if not 1 <= int(target.rsplit(":", 1)[1]) <= 65535:
     raise SystemExit(1)
 PY
 
-  local keys private_key public_key user_id short_id settings stream body response
+  local keys private_key public_key user_id client_email short_id settings stream body response
   keys=$(api_obj GET server/getNewX25519Cert)
   private_key=$(jq -r '.privateKey // empty' <<<"$keys")
   public_key=$(jq -r '.publicKey // empty' <<<"$keys")
   [[ -n $private_key && -n $public_key ]] || die "Панель не вернула пару X25519."
   user_id=$(cat /proc/sys/kernel/random/uuid)
+  client_email="laziv-ru-eu-${user_id:0:8}"
   short_id=$(openssl rand -hex 8)
-  settings=$(jq -nc --arg id "$user_id" '{
-    clients: [{id: $id, email: "laziv-ru-eu", enable: true, flow: "xtls-rprx-vision"}],
+  settings=$(jq -nc --arg id "$user_id" --arg email "$client_email" '{
+    clients: [{id: $id, email: $email, enable: true, flow: "xtls-rprx-vision"}],
     decryption: "none", fallbacks: []
   }')
   stream=$(jq -nc --arg sni "$sni" --arg target "$target" --arg sid "$short_id" \
