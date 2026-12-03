@@ -95,12 +95,12 @@ class XrayCascadeConfigTests(unittest.TestCase):
         template = deepcopy(BASE_TEMPLATE)
         template["observatory"] = {
             "subjectSelector": ["other-node"],
-            "probeUrl": "https://example.org/ping",
+            "probeURL": "https://example.org/ping",
             "probeInterval": "15s",
             "enableConcurrency": False,
         }
         config, _ = self.build(template=template)
-        self.assertEqual(config["observatory"]["probeUrl"], "https://example.org/ping")
+        self.assertEqual(config["observatory"]["probeURL"], "https://example.org/ping")
         self.assertEqual(config["observatory"]["probeInterval"], "15s")
         self.assertFalse(config["observatory"]["enableConcurrency"])
         self.assertIn("other-node", config["observatory"]["subjectSelector"])
@@ -129,8 +129,8 @@ class XrayCascadeConfigTests(unittest.TestCase):
         with self.assertRaises(MODULE.ConfigError):
             self.build(peer=peer)
 
-    def test_invalid_identity_or_short_id_is_rejected(self):
-        for field, value in (("uuid", "not-a-uuid"), ("short_id", "xyz")):
+    def test_invalid_identity_key_or_short_id_is_rejected(self):
+        for field, value in (("uuid", "not-a-uuid"), ("public_key", "not-a-key"), ("short_id", "xyz")):
             peer = deepcopy(BASE_PEER)
             peer[field] = value
             with self.subTest(field=field), self.assertRaises(MODULE.ConfigError):
