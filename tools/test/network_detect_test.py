@@ -19,9 +19,13 @@ if [[ "$1" == "-o" && "$2" == "-4" ]]; then
   [[ -z ${FAKE_V4_ADDR:-} ]] || printf '2: eth0 inet %s/24 scope global eth0\n' "$FAKE_V4_ADDR"
 elif [[ "$1" == "-o" && "$2" == "-6" ]]; then
   [[ -z ${FAKE_V6_ADDR:-} ]] || printf '2: eth0 inet6 %s/64 scope global\n' "$FAKE_V6_ADDR"
-elif [[ "$1" == "-4" && "$2" == "route" ]]; then
+elif [[ "$1" == "-4" && "$2" == "route" && "$3" == "show" ]]; then
+  [[ -z ${FAKE_V4_ROUTE_SRC:-} ]] || printf 'default via 10.0.0.1 dev eth0 proto static\n'
+elif [[ "$1" == "-6" && "$2" == "route" && "$3" == "show" ]]; then
+  [[ -z ${FAKE_V6_ROUTE_SRC:-} ]] || printf 'default via fe80::1 dev eth0 proto ra\n'
+elif [[ "$1" == "-4" && "$2" == "route" && "$3" == "get" ]]; then
   [[ -z ${FAKE_V4_ROUTE_SRC:-} ]] || printf '1.1.1.1 via 10.0.0.1 dev eth0 src %s uid 0\n' "$FAKE_V4_ROUTE_SRC"
-elif [[ "$1" == "-6" && "$2" == "route" ]]; then
+elif [[ "$1" == "-6" && "$2" == "route" && "$3" == "get" ]]; then
   [[ -z ${FAKE_V6_ROUTE_SRC:-} ]] || printf '2606:4700:4700::1111 dev eth0 src %s metric 100\n' "$FAKE_V6_ROUTE_SRC"
 fi
 '''
