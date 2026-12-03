@@ -1,4 +1,4 @@
-"""Regression tests for the Debian 13 cascade bootstrap."""
+"""Regression tests for the Debian 13 cascade bootstrap and Xray health check."""
 import pathlib
 import unittest
 
@@ -32,6 +32,21 @@ class CascadeBootstrapTests(unittest.TestCase):
         self.assertNotIn('cmd_server', bootstrap)
         self.assertNotIn('cmd_client', bootstrap)
         self.assertNotIn('xray/update', bootstrap)
+
+    def test_bootstrap_verifies_xray_for_new_and_existing_installs(self):
+        self.assertGreaterEqual(SCRIPT.count('verify_xray_core'), 3)
+        self.assertIn('load_panel\n    verify_xray_core', SCRIPT)
+        self.assertIn('load_panel\n  verify_xray_core', SCRIPT)
+
+    def test_xray_check_uses_panel_managed_binary_and_child_process(self):
+        self.assertIn('/usr/local/x-ui/bin/xray-linux-*', SCRIPT)
+        self.assertIn('systemctl show -p MainPID --value x-ui', SCRIPT)
+        self.assertIn('pgrep -P "$main_pid"', SCRIPT)
+        self.assertIn('verify-xray) require_root; load_panel; verify_xray_core ;;', SCRIPT)
+
+    def test_xray_check_reports_logs_on_failure(self):
+        self.assertIn('journalctl -u x-ui', SCRIPT)
+        self.assertIn('/var/log/x-ui/3xui.log', SCRIPT)
 
 
 if __name__ == "__main__":
