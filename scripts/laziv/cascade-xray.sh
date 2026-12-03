@@ -52,7 +52,7 @@ require_root() {
   for command_name in jq curl python3 openssl ss ip getent; do
     command -v "$command_name" >/dev/null 2>&1 || die "Не найдена команда $command_name."
   done
-  [[ -x $BUILDER ]] || die "Не найден генератор $BUILDER."
+  [[ -r $BUILDER ]] || die "Не найден или недоступен для чтения генератор $BUILDER."
 }
 
 load_panel() {
