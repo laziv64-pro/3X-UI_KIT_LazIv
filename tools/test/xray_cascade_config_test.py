@@ -62,6 +62,8 @@ class XrayCascadeConfigTests(unittest.TestCase):
         self.assertIn(MODULE.BLOCK_TAG, outbounds)
         self.assertIn(MODULE.V6_TAG, config["observatory"]["subjectSelector"])
         self.assertEqual(generated[0]["tag"], MODULE.V6_TAG)
+        self.assertEqual([item["tag"] for item in generated], [MODULE.V6_TAG, MODULE.V4_TAG])
+        self.assertNotIn(MODULE.BLOCK_TAG, [item["tag"] for item in generated])
 
     def test_ipv6_only_falls_back_to_blackhole(self):
         peer = deepcopy(BASE_PEER)
