@@ -78,16 +78,21 @@ load_panel() {
   die "Локальная API 3X-UI не отвечает. Проверьте x-ui.service и токен."
 }
 
-api_raw() { # GET|POST path [JSON body]
-  local method=$1 path=$2 body=${3:-'{}'} response
-  if [[ $method == GET ]]; then
-    response=$(curl -sSk -m 20 -H @<(printf 'Authorization: Bearer %s\n' "$XUI_API_TOKEN") "$API/$path") \
-      || die "Нет ответа API: $path"
-  else
-    response=$(curl -sSk -m 30 -H @<(printf 'Authorization: Bearer %s\n' "$XUI_API_TOKEN") \
-      -H 'Content-Type: application/json' -X "$method" --data-binary "$body" "$API/$path") \
-      || die "Нет ответа API: $path"
-  fi
+api_raw() { # GET path
+  [[ ${1:-} == GET ]] || die "api_raw разрешает только GET; для POST используйте file-based helper."
+  local path=${2:-} response
+  [[ -n $path ]] || die "Не указан API path."
+  response=$(curl -sSk -m 20 -H @<(printf 'Authorization: Bearer %s\\n' "$XUI_API_TOKEN") "$API/$path") \
+    || die "Нет ответа API: $path"
+  [[ $(jq -r '.success // false' <<<"$response") == true ]] || \
+    die "API $path: $(jq -r '.msg // .message // .' <<<"$response" | head -c 400)"
+  printf '%s' "$response"
+}
+
+api_post_empty() { # path (no request body)
+  local path=$1 response
+  response=$(curl -sSk -m 20 -X POST -H @<(printf 'Authorization: Bearer %s\\n' "$XUI_API_TOKEN") "$API/$path") \
+    || die "Нет ответа API: $path"
   [[ $(jq -r '.success // false' <<<"$response") == true ]] || \
     die "API $path: $(jq -r '.msg // .message // .' <<<"$response" | head -c 400)"
   printf '%s' "$response"
@@ -322,7 +327,7 @@ PY
 
 get_xray_wrapper() {
   local response
-  response=$(api_raw POST xray/ '{}')
+  response=$(api_post_empty xray/)
   jq -er '.obj | if type == "string" then fromjson else . end' <<<"$response"
 }
 
