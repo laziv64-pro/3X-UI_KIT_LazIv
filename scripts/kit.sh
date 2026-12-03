@@ -25,6 +25,11 @@ KIT_LATEST=/etc/kit/latest-version
 # Суммы архива панели и x-ui.sh сверяет tools/release.sh с официальными (перед каждым выпуском).
 XUI_PIN="v3.9.0"
 XRAY_PIN="v26.6.27"
+declare -A XRAY_PIN_SHA256=(
+  [64]=b3e5902d06d6282fe53cfa2fc426058b9aeaa429b2c812e20887cd47f26d08bf
+  [arm64-v8a]=13a251379bea366c2cf10363ad71e75734193d401f26f518bf0c25e5c8f8c931
+)
+XRAY_PIN_MIRRORS=("https://github.com" "https://ghfast.top/https://github.com")
 declare -A XUI_TARBALL_SHA256=(
   [amd64]=d7cbe0bf6358ee0d2117c24fd2efb483502e411d38e2ea59bd0bf5e7a3e39390
   [arm64]=9a2e43c976a2e71618a30d8f38b52476b25ed363c6989599e2f625cc52f51a81
@@ -1362,16 +1367,61 @@ cmd_fix() {
 BACKUP_PATHS=(/etc/x-ui/install-result.env /etc/kit/kit.env /etc/kit-sub/config.json /etc/kit-sub/rules.yaml
   /etc/nginx/kit-stream.conf /etc/nginx/conf.d/kit.conf /var/www/kit /root/cert/self /root/cert/custom /root/3x-ui.txt)
 
-# Вернуть проверенное ядро Xray (панель 3.9 иногда отвечает ошибкой GitHub API, хотя ядро заменено, поэтому смотрим на версию).
+# Ядро ставится напрямую из официального архива: API installXray останавливает core
+# до завершения скачивания и при сетевом тайм-ауте может оставить Xray выключенным.
 pin_core() {
-  local cur="" i
-  (api POST "server/installXray/$XRAY_PIN" '{}' >/dev/null) 2>/dev/null || true
-  for i in $(seq 1 30); do
-    cur=$(xray_version || true)
-    [[ $cur == "$XRAY_PIN" ]] && return 0
-    sleep 2
+  local d arch zip_arch want got base bin old cur i pid
+  case "$(uname -m)" in
+    x86_64|amd64) zip_arch=64; arch=amd64 ;;
+    aarch64|arm64) zip_arch=arm64-v8a; arch=arm64 ;;
+    *) warn "Неподдерживаемая архитектура для Xray."; return 1 ;;
+  esac
+  bin="/usr/local/x-ui/bin/xray-linux-$arch"
+  [[ -x $bin ]] || { warn "Не найден бинарник $bin."; return 1; }
+  if ! command -v unzip >/dev/null 2>&1; then
+    apt-get install -y -qq unzip >/dev/null || { warn "Не удалось установить unzip."; return 1; }
+  fi
+  d=$(mktemp -d) || return 1
+  want=${XRAY_PIN_SHA256[$zip_arch]}
+  for base in "${XRAY_PIN_MIRRORS[@]}"; do
+    curl -fsSL --connect-timeout 10 --max-time 180 --retry 1 -o "$d/xray.zip" \
+      "$base/XTLS/Xray-core/releases/download/$XRAY_PIN/Xray-linux-$zip_arch.zip" 2>/dev/null || continue
+    got=$(sha256sum "$d/xray.zip" | awk '{print $1}')
+    [[ $got == "$want" ]] && break
+    warn "Архив Xray с ${base#https://} не прошёл SHA256."
+    rm -f "$d/xray.zip"
   done
-  warn "Не удалось вернуть ядро Xray $XRAY_PIN (сейчас ${cur:-?})."
+  [[ -s $d/xray.zip && $(sha256sum "$d/xray.zip" | awk '{print $1}') == "$want" ]] || {
+    rm -rf "$d"; warn "Не удалось получить проверенный архив Xray $XRAY_PIN."; return 1;
+  }
+  unzip -tq "$d/xray.zip" >/dev/null && unzip -p "$d/xray.zip" xray >"$d/xray" || {
+    rm -rf "$d"; warn "Архив Xray повреждён или не содержит бинарник."; return 1;
+  }
+  chmod 755 "$d/xray"
+  cur=$("$d/xray" version 2>/dev/null | awk 'NR==1 {print "v" $2}')
+  [[ $cur == "$XRAY_PIN" ]] || { rm -rf "$d"; warn "В архиве неожиданная версия Xray: ${cur:-?}."; return 1; }
+  "$d/xray" run -test -c /usr/local/x-ui/bin/config.json >/dev/null 2>&1 || {
+    rm -rf "$d"; warn "Конфигурация не совместима с Xray $XRAY_PIN; бинарник не менял."; return 1;
+  }
+  old=$(xray_version || true)
+  cp -a "$bin" "$d/xray.before" || { rm -rf "$d"; return 1; }
+  install -m 755 "$d/xray" "$bin.new" && mv -f "$bin.new" "$bin" || {
+    rm -f "$bin.new"; rm -rf "$d"; warn "Не удалось заменить бинарник Xray."; return 1;
+  }
+  systemctl restart x-ui || true
+  panel_healthy || true
+  for i in $(seq 1 30); do
+    pid=$(systemctl show -p MainPID --value x-ui 2>/dev/null || true)
+    if [[ $pid =~ ^[1-9][0-9]*$ ]] && pgrep -P "$pid" -f '(^|/)xray-linux-[^ ]*([[:space:]]|$)' >/dev/null 2>&1       && [[ $(xray_version || true) == "$XRAY_PIN" ]]; then
+      rm -rf "$d"; say "Xray $XRAY_PIN установлен и запущен."; return 0
+    fi
+    sleep 1
+  done
+  warn "Xray $XRAY_PIN не запустился; восстанавливаю прежний бинарник ($old)."
+  install -m 755 "$d/xray.before" "$bin"
+  systemctl restart x-ui || true
+  panel_healthy || true
+  rm -rf "$d"
   return 1
 }
 

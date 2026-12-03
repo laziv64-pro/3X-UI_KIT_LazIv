@@ -24,6 +24,8 @@ jobs:
         run: python3 tools/test/xray_cascade_config_test.py
       - name: Защита секретов межсерверного транспорта
         run: python3 tools/test/cascade_script_security_test.py
+      - name: Закреплённая и безопасная установка Xray
+        run: python3 tools/test/xray_pinning_test.py
       - name: Генераторы
         run: node --test tools/test/*.test.js
       - name: Проверка копии для --restore (GNU grep и bash)

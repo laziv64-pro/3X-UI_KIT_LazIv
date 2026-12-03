@@ -55,6 +55,14 @@ for a in 64 arm64-v8a; do
   [[ -n $pin && $pin == "$off" ]] || die "Сумма ядра Xray $xc ($a) в 3x-ui.sh не совпадает с официальной: «$pin» вместо «$off»."
 done
 ok "Суммы архивов ядра Xray $xc совпадают с официальными"
+# Управляющая команда kit должна использовать те же закреплённые суммы, без API installXray.
+for a in 64 arm64-v8a; do
+  pin=$(sed -n "s/^  \[$a\]=\([0-9a-f]\{64\}\)\$/\1/p" scripts/3x-ui.sh)
+  kitpin=$(sed -n "s/^  \[$a\]=\([0-9a-f]\{64\}\)\$/\1/p" scripts/kit.sh)
+  [[ $pin == "$kitpin" ]] || die "SHA256 Xray $a в kit.sh не совпадает с 3x-ui.sh."
+done
+grep -q 'server/installXray/' scripts/3x-ui.sh && die "В установщике остался небезопасный API installXray."
+grep -q 'server/installXray/' scripts/kit.sh && die "В kit остался небезопасный API installXray."
 
 # Проверенная панель и ядро в kit.sh (kit panel update, kit check): те же версии, что в установщике,
 # а суммы архива панели и скрипта меню x-ui – официальные.

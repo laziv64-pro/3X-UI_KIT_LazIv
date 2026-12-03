@@ -10,6 +10,12 @@ XUI_ENV=/etc/x-ui/install-result.env
 KIT_ENV=/etc/kit/kit.env
 PAIR_DEFAULT=/etc/kit/cascade/eu-peer.json
 REMARK="LazIv RU-EU"
+XRAY_PIN="v26.6.27"
+declare -A XRAY_PIN_SHA256=(
+  [64]=b3e5902d06d6282fe53cfa2fc426058b9aeaa429b2c812e20887cd47f26d08bf
+  [arm64-v8a]=13a251379bea366c2cf10363ad71e75734193d401f26f518bf0c25e5c8f8c931
+)
+XRAY_PIN_MIRRORS=("https://github.com" "https://ghfast.top/https://github.com")
 TRANSPORT_TAG="laziv-eu-transport"
 CLEANUP_PATH=""
 CLEANUP_FILE=""
@@ -119,6 +125,7 @@ cmd_bootstrap() {
     systemctl is-active --quiet x-ui || die "3X-UI найдена, но x-ui.service не активна. Сначала восстановите панель; bootstrap не переустанавливает её."
     say "3X-UI KIT уже установлена; повторной установки не будет."
     load_panel
+    install_pinned_xray
     verify_xray_core
     return 0
   fi
@@ -160,6 +167,63 @@ load_panel() {
   die "Локальная API 3X-UI не отвечает. Проверьте x-ui.service и токен."
 }
 
+install_pinned_xray() {
+  local d zip_arch bin_arch want got base bin version old pid attempt
+  case "$(uname -m)" in
+    x86_64|amd64) zip_arch=64; bin_arch=amd64 ;;
+    aarch64|arm64) zip_arch=arm64-v8a; bin_arch=arm64 ;;
+    *) die "Неподдерживаемая архитектура для Xray." ;;
+  esac
+  bin="/usr/local/x-ui/bin/xray-linux-$bin_arch"
+  [[ -x $bin ]] || die "Не найден бинарник Xray $bin."
+  command -v unzip >/dev/null 2>&1 || {
+    apt-get install -y --no-install-recommends unzip || die "Не удалось установить unzip."
+  }
+  d=$(mktemp -d) || die "Не удалось создать временный каталог."
+  want=${XRAY_PIN_SHA256[$zip_arch]}
+  for base in "${XRAY_PIN_MIRRORS[@]}"; do
+    curl -fsSL --connect-timeout 10 --max-time 180 --retry 1 -o "$d/xray.zip" \
+      "$base/XTLS/Xray-core/releases/download/$XRAY_PIN/Xray-linux-$zip_arch.zip" 2>/dev/null || continue
+    got=$(sha256sum "$d/xray.zip" | awk '{print $1}')
+    [[ $got == "$want" ]] && break
+    warn "Архив Xray с ${base#https://} не прошёл SHA256."
+    rm -f "$d/xray.zip"
+  done
+  [[ -s $d/xray.zip && $(sha256sum "$d/xray.zip" | awk '{print $1}') == "$want" ]] || {
+    rm -rf "$d"; die "Не удалось скачать проверенный архив Xray $XRAY_PIN."
+  }
+  unzip -tq "$d/xray.zip" >/dev/null && unzip -p "$d/xray.zip" xray >"$d/xray" || {
+    rm -rf "$d"; die "Архив Xray повреждён или не содержит бинарник."
+  }
+  chmod 755 "$d/xray"
+  version=$("$d/xray" version 2>/dev/null | awk 'NR==1 {print "v" $2}')
+  [[ $version == "$XRAY_PIN" ]] || { rm -rf "$d"; die "Ожидался Xray $XRAY_PIN, получен ${version:-?}."; }
+  [[ -s /usr/local/x-ui/bin/config.json ]] || { rm -rf "$d"; die "Нет config.json для проверки Xray."; }
+  "$d/xray" run -test -c /usr/local/x-ui/bin/config.json >/dev/null 2>&1 || {
+    rm -rf "$d"; die "Текущая конфигурация несовместима с Xray $XRAY_PIN; бинарник не менял."
+  }
+  old=$("$bin" version 2>/dev/null | awk 'NR==1 {print "v" $2}')
+  cp -a "$bin" "$d/xray.before" || { rm -rf "$d"; die "Не удалось сохранить резервную копию Xray."; }
+  install -m 755 "$d/xray" "$bin.new" && mv -f "$bin.new" "$bin" || {
+    rm -f "$bin.new"; rm -rf "$d"; die "Не удалось атомарно заменить Xray."
+  }
+  say "Перезапускаю x-ui для запуска Xray $XRAY_PIN."
+  systemctl restart x-ui || true
+  for attempt in $(seq 1 30); do
+    pid=$(systemctl show -p MainPID --value x-ui 2>/dev/null || true)
+    if [[ $pid =~ ^[1-9][0-9]*$ ]] && pgrep -P "$pid" -f '(^|/)xray-linux-[^ ]*([[:space:]]|$)' >/dev/null 2>&1; then
+      version=$("$bin" version 2>/dev/null | awk 'NR==1 {print "v" $2}')
+      if [[ $version == "$XRAY_PIN" ]]; then rm -rf "$d"; say "Xray $version установлен и запущен."; return 0; fi
+    fi
+    sleep 1
+  done
+  warn "Xray $XRAY_PIN не запустился; восстанавливаю прежний бинарник ($old)."
+  install -m 755 "$d/xray.before" "$bin"
+  systemctl restart x-ui || true
+  rm -rf "$d"
+  die "Xray не запустился после замены. Прежний бинарник восстановлен; журнал: journalctl -u x-ui -n 80."
+}
+
 verify_xray_core() {
   local binary version main_pid attempt
   local -a candidates=()
@@ -170,7 +234,7 @@ verify_xray_core() {
   binary=${candidates[0]}
   [[ -x $binary ]] || die "Бинарник Xray не исполняемый: $binary"
   version=$("$binary" version 2>/dev/null | awk 'NR == 1 {print $2}')
-  [[ -n $version ]] || die "Бинарник Xray найден, но не смог вывести версию."
+  [[ $version == "${XRAY_PIN#v}" ]] || die "Нужен закреплённый Xray ${XRAY_PIN#v}, обнаружен ${version:-неизвестно}. Запустите bootstrap для безопасной установки закреплённой версии."
   systemctl is-active --quiet x-ui || die "x-ui.service не активна; Xray не может быть подтверждён."
   main_pid=$(systemctl show -p MainPID --value x-ui 2>/dev/null || true)
   [[ $main_pid =~ ^[1-9][0-9]*$ ]] || die "У x-ui.service нет рабочего MainPID."
