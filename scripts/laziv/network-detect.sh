@@ -70,8 +70,10 @@ route_field() {
   local field=$1 line=$2
   awk -v key="$field" '{for (i=1;i<NF;i++) if ($i==key) {print $(i+1); exit}}' <<<"$line"
 }
+default4_dev=$(route_field dev "$default4")
 route4_dev=$(route_field dev "$route4")
 route4_src=$(route_field src "$route4")
+default6_dev=$(route_field dev "$default6")
 route6_dev=$(route_field dev "$route6")
 route6_src=$(route_field src "$route6")
 
@@ -132,20 +134,20 @@ HOST_NAME=$(hostname 2>/dev/null || echo unknown)
 OBSERVED_AT=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 
 python3 - "$FORMAT" "$ROLE" "$HOST_NAME" "$OBSERVED_AT" \
-  "$default4" "$route4" "$route4_dev" "$route4_src" "$addr4" "$public4" "$probe4" \
-  "$default6" "$route6" "$route6_dev" "$route6_src" "$addr6" "$public6" "$probe6" <<'PY'
+  "$default4" "$default4_dev" "$route4" "$route4_dev" "$route4_src" "$addr4" "$public4" "$probe4" \
+  "$default6" "$default6_dev" "$route6" "$route6_dev" "$route6_src" "$addr6" "$public6" "$probe6" <<'PY'
 import ipaddress
 import json
 import sys
 
 (_, output_format, role, hostname, observed_at,
- default4, route4, dev4, src4, raw4, public4, probe4,
- default6, route6, dev6, src6, raw6, public6, probe6) = sys.argv
+ default4, default4_dev, route4, route4_dev, src4, raw4, public4, probe4,
+ default6, default6_dev, route6, route6_dev, src6, raw6, public6, probe6) = sys.argv
 
 def addresses(raw):
     return sorted({item for item in raw.splitlines() if item})
 
-def family_report(version, default_route, route, device, source, raw_addresses, public, probe):
+def family_report(version, default_route, default_device, route, route_device, source, raw_addresses, public, probe):
     local = addresses(raw_addresses)
     matched = ((public == source) if source else (public in local)) if public else None
     source_is_cgnat = False
@@ -155,7 +157,7 @@ def family_report(version, default_route, route, device, source, raw_addresses, 
             parsed = ipaddress.ip_address(source)
             if version == 4:
                 source_is_cgnat = parsed in ipaddress.ip_network("100.64.0.0/10")
-                source_is_private = parsed.is_private and not source_is_cgnat
+                source_is_private = any(parsed in ipaddress.ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
             else:
                 source_is_private = parsed in ipaddress.ip_network("fc00::/7") or parsed.is_link_local
         except ValueError:
@@ -182,7 +184,8 @@ def family_report(version, default_route, route, device, source, raw_addresses, 
         "public_egress_address": public or None,
         "default_route_observed": bool(default_route),
         "route_to_probe_observed": bool(route),
-        "default_interface": device or None,
+        "default_interface": default_device or None,
+        "route_to_probe_interface": route_device or None,
         "route_source_address": source or None,
         "global_scope_interface_addresses": local,
         "public_address_matches_interface": matched,
@@ -191,8 +194,8 @@ def family_report(version, default_route, route, device, source, raw_addresses, 
         "assessment": assessment,
     }
 
-ipv4 = family_report(4, default4, route4, dev4, src4, raw4, public4, probe4)
-ipv6 = family_report(6, default6, route6, dev6, src6, raw6, public6, probe6)
+ipv4 = family_report(4, default4, default4_dev, route4, route4_dev, src4, raw4, public4, probe4)
+ipv6 = family_report(6, default6, default6_dev, route6, route6_dev, src6, raw6, public6, probe6)
 
 suspected = [item["version"] for item in (ipv4, ipv6) if item["address_translation_suspected"]]
 matched = [item["version"] for item in (ipv4, ipv6) if item["public_address_matches_interface"] is True]
@@ -236,8 +239,9 @@ else:
     for label, item in (("IPv4", ipv4), ("IPv6", ipv6)):
         print(f"\n{label}:")
         print(f"  Default route: {'есть' if item['default_route_observed'] else 'не обнаружен'}"
-              f" | маршрут к контрольному адресу: {'есть' if item['route_to_probe_observed'] else 'нет'}"
-              f" | интерфейс: {item['default_interface'] or '—'}"
+              f" | интерфейс: {item['default_interface'] or '—'}")
+        print(f"  Маршрут к контрольному адресу: {'есть' if item['route_to_probe_observed'] else 'нет'}"
+              f" | интерфейс: {item['route_to_probe_interface'] or '—'}"
               f" | source: {item['route_source_address'] or '—'}")
         print(f"  Внешний адрес: {item['public_egress_address'] or 'не определён'}"
               f" | проверка: {item['probe']}")
