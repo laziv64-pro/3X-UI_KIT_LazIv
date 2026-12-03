@@ -215,7 +215,7 @@ if not 1 <= int(target.rsplit(":", 1)[1]) <= 65535:
 PY
 
   local keys private_key public_key user_id client_email short_id response
-  local server_tmp auth_file settings_file stream_file body_file peer_tmp
+  local server_tmp auth_file settings_file stream_file body_file peer_tmp peer_json_file
   keys=$(api_obj GET server/getNewX25519Cert)
   private_key=$(jq -r '.privateKey // empty' <<<"$keys")
   public_key=$(jq -r '.publicKey // empty' <<<"$keys")
@@ -274,16 +274,8 @@ PY
     chmod 700 "$peer_dir"
   fi
 
-  if ! response=$(api_post_file inbounds/add "$body_file"); then
-    die "3X-UI не создала межсерверный inbound; временные секреты будут удалены."
-  fi
-  local inbound_id
-  inbound_id=$(jq -r '.obj.id // empty' <<<"$response")
-  [[ -n $inbound_id ]] || die "Inbound создан, но API не вернула ID."
-
-  peer_tmp=$(mktemp "$peer_dir/.eu-peer.XXXXXX")
-  CLEANUP_FILE=$peer_tmp
-  chmod 600 "$peer_tmp"
+  # Prepare the pairing file before creating the inbound, so disk/JSON errors cannot leave an orphan.
+  peer_json_file="$server_tmp/peer.json"
   jq -nc --arg ipv4 "$ipv4" --arg ipv6 "$ipv6" --argjson port "$public_port" \
     --slurpfile auth "$auth_file" --arg pub "$public_key" --arg sid "$short_id" --arg sni "$sni" '{
       schema_version: 1, transport: "vless-reality", role: "eu-exit",
@@ -291,8 +283,18 @@ PY
                   + (if $ipv4 != "" then {ipv4: $ipv4} else {} end)),
       port: $port, uuid: $auth[0].uuid, public_key: $pub, short_id: $sid,
       server_name: $sni, flow: "xtls-rprx-vision"
-    }' >"$peer_tmp"
-  chmod 600 "$peer_tmp"
+    }' >"$peer_json_file"
+  chmod 600 "$peer_json_file"
+  peer_tmp=$(mktemp "$peer_dir/.eu-peer.XXXXXX")
+  CLEANUP_FILE=$peer_tmp
+  install -m 600 "$peer_json_file" "$peer_tmp"
+
+  if ! response=$(api_post_file inbounds/add "$body_file"); then
+    die "3X-UI не создала межсерверный inbound; временные секреты будут удалены."
+  fi
+  local inbound_id
+  inbound_id=$(jq -r '.obj.id // empty' <<<"$response")
+  [[ -n $inbound_id ]] || die "Inbound создан, но API не вернула ID."
   mv -f "$peer_tmp" "$peer_file"
   CLEANUP_FILE=""
   chmod 600 "$peer_file"
