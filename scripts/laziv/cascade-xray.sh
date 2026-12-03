@@ -219,7 +219,7 @@ PY
   keys=$(api_obj GET server/getNewX25519Cert)
   private_key=$(jq -r '.privateKey // empty' <<<"$keys")
   public_key=$(jq -r '.publicKey // empty' <<<"$keys")
-  [[ -n $private_key && -n $public_key ]] || die "Панель не вернула пару X25519."
+  [[ $private_key =~ ^[A-Za-z0-9_-]{43}$ && $public_key =~ ^[A-Za-z0-9_-]{43}$ ]] || die "Пара X25519 имеет неожиданный формат; inbound не создаю."
   user_id=$(cat /proc/sys/kernel/random/uuid)
   client_email="laziv-ru-eu-${user_id:0:8}"
   short_id=$(openssl rand -hex 8)
@@ -261,7 +261,7 @@ PY
     --slurpfile settings "$settings_file" --slurpfile stream "$stream_file" '{
       remark: $remark, enable: true, listen: "", port: $port, protocol: "vless",
       settings: ($settings[0] | tojson), streamSettings: ($stream[0] | tojson),
-      sniffing: "{\\"enabled\\":false}", expiryTime: 0, total: 0
+      sniffing: "{\"enabled\":false}", expiryTime: 0, total: 0
     }' >"$body_file"
   chmod 600 "$body_file"
 
