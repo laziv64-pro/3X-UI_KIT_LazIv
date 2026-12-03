@@ -39,7 +39,8 @@ Bootstrap (Debian 13 only):
   cascade-xray.sh bootstrap [--yes]
 
 Check:
-  cascade-xray.sh test
+  cascade-xray.sh verify-xray  # проверить запущенное ядро Xray
+  cascade-xray.sh test         # проверить межсерверные VLESS outbounds
 
 Bootstrap checks Debian 13, installs required tools, and, when the panel is
 absent, asks before delegating to the repository's supported installer with
@@ -116,7 +117,9 @@ cmd_bootstrap() {
 
   if [[ -f $XUI_ENV && -x /usr/local/x-ui/x-ui ]]; then
     systemctl is-active --quiet x-ui || die "3X-UI найдена, но x-ui.service не активна. Сначала восстановите панель; bootstrap не переустанавливает её."
-    say "3X-UI KIT уже установлена и служба активна; повторной установки не будет."
+    say "3X-UI KIT уже установлена; повторной установки не будет."
+    load_panel
+    verify_xray_core
     return 0
   fi
   if [[ -e /usr/local/x-ui || -e $XUI_ENV ]]; then
@@ -130,7 +133,9 @@ cmd_bootstrap() {
   bash "$installer" --protocols minimal --no-ufw -y
   [[ -f $XUI_ENV && -x /usr/local/x-ui/x-ui ]] || die "Установщик завершился, но файлы 3X-UI не обнаружены."
   systemctl is-active --quiet x-ui || die "3X-UI установлена, но x-ui.service не активна."
-  say "Базовая установка завершена. Межсерверный inbound/outbound ещё не настроен."
+  load_panel
+  verify_xray_core
+  say "Базовая установка и проверка Xray завершены. Межсерверный inbound/outbound ещё не настроен."
 }
 load_panel() {
   [[ -r $XUI_ENV ]] || die "Нет $XUI_ENV. Сначала установите 3X-UI."
@@ -153,6 +158,32 @@ load_panel() {
       "$API/server/getNewUUID" 2>/dev/null; then return 0; fi
   done
   die "Локальная API 3X-UI не отвечает. Проверьте x-ui.service и токен."
+}
+
+verify_xray_core() {
+  local binary version main_pid attempt
+  local -a candidates=()
+  shopt -s nullglob
+  candidates=(/usr/local/x-ui/bin/xray-linux-*)
+  shopt -u nullglob
+  (("${#candidates[@]}" > 0)) || die "Не найден управляемый 3X-UI бинарник Xray в /usr/local/x-ui/bin/."
+  binary=${candidates[0]}
+  [[ -x $binary ]] || die "Бинарник Xray не исполняемый: $binary"
+  version=$("$binary" version 2>/dev/null | awk 'NR == 1 {print $2}')
+  [[ -n $version ]] || die "Бинарник Xray найден, но не смог вывести версию."
+  systemctl is-active --quiet x-ui || die "x-ui.service не активна; Xray не может быть подтверждён."
+  main_pid=$(systemctl show -p MainPID --value x-ui 2>/dev/null || true)
+  [[ $main_pid =~ ^[1-9][0-9]*$ ]] || die "У x-ui.service нет рабочего MainPID."
+  for attempt in {1..10}; do
+    if pgrep -P "$main_pid" -f '(^|/)xray-linux-[^ ]*([[:space:]]|$)' >/dev/null 2>&1; then
+      say "Xray работает: версия $version, процесс является дочерним для x-ui.service."
+      return 0
+    fi
+    sleep 2
+    main_pid=$(systemctl show -p MainPID --value x-ui 2>/dev/null || true)
+    [[ $main_pid =~ ^[1-9][0-9]*$ ]] || break
+  done
+  die "Бинарник Xray ($version) установлен, но процесс Xray не появился под x-ui.service за 20 секунд. Проверьте journalctl -u x-ui и /var/log/x-ui/3xui.log."
 }
 
 api_raw() { # GET path
@@ -507,6 +538,7 @@ main() {
     server) require_root; load_panel; cmd_server "$@" ;;
     client) require_root; load_panel; cmd_client "$@" ;;
     test) require_root; load_panel; cmd_test "$@" ;;
+    verify-xray) require_root; load_panel; verify_xray_core ;;
     *) die "Неизвестная команда: $command" ;;
   esac
 }
