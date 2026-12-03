@@ -11,6 +11,8 @@ KIT_ENV=/etc/kit/kit.env
 PAIR_DEFAULT=/etc/kit/cascade/eu-peer.json
 REMARK="LazIv RU-EU"
 TRANSPORT_TAG="laziv-eu-transport"
+CLEANUP_PATH=""
+trap '[[ -z $CLEANUP_PATH ]] || rm -rf -- "$CLEANUP_PATH"' EXIT
 
 say() { printf '==> %s\n' "$*"; }
 warn() { printf '!  %s\n' "$*" >&2; }
@@ -302,7 +304,7 @@ cmd_client() {
   local tmp wrapper test_url backup_dir backup
   tmp=$(mktemp -d /tmp/laziv-cascade.XXXXXX)
   chmod 700 "$tmp"
-  trap 'rm -rf -- "$tmp"' EXIT
+  CLEANUP_PATH=$tmp
   wrapper=$(get_xray_wrapper) || die "Не удалось получить Xray template."
   jq -c '.xraySetting' <<<"$wrapper" >"$tmp/current.json"
   test_url=$(jq -r '.outboundTestUrl // "https://www.google.com/generate_204"' <<<"$wrapper")
@@ -345,7 +347,7 @@ cmd_test() {
   local wrapper tmp response
   wrapper=$(get_xray_wrapper) || die "Не удалось получить Xray template."
   tmp=$(mktemp)
-  trap 'rm -f -- "$tmp"' EXIT
+  CLEANUP_PATH=$tmp
   jq -c '[.xraySetting.outbounds[]? | select(.tag == "laziv-eu-v6" or .tag == "laziv-eu-v4")]' <<<"$wrapper" >"$tmp"
   [[ $(jq 'length' "$tmp") -gt 0 ]] || die "LazIv VLESS outbound не найден. Сначала выполните client."
   response=$(curl -sSk -m 90 -H "Authorization: Bearer $XUI_API_TOKEN" \
