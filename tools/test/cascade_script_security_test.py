@@ -14,6 +14,8 @@ class CascadeSecretHandlingTests(unittest.TestCase):
         self.assertIn('chmod 600 "$auth_file"', SOURCE)
         self.assertIn('--slurpfile auth "$auth_file"', SOURCE)
         self.assertIn('api_post_file inbounds/add "$body_file"', SOURCE)
+        self.assertIn("api_post_empty xray/", SOURCE)
+        self.assertNotIn('--data-binary "$body"', SOURCE)
 
     def test_secrets_are_not_passed_as_jq_command_arguments(self):
         self.assertNotIn('--arg id "$user_id"', SOURCE)
