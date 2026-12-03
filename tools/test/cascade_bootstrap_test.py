@@ -19,7 +19,7 @@ class CascadeBootstrapTests(unittest.TestCase):
 
     def test_existing_or_partial_panel_is_not_overwritten(self):
         self.assertIn('systemctl is-active --quiet x-ui', SCRIPT)
-        self.assertIn('Частичная или сторонняя установка 3X-UI', SCRIPT)
+        self.assertIn('частичная или сторонняя установка 3X-UI', SCRIPT)
 
     def test_delegates_to_existing_installer_without_enabling_ufw(self):
         self.assertIn('bash "$installer" --protocols minimal --no-ufw -y', SCRIPT)
