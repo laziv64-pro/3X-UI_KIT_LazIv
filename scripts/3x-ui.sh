@@ -1061,75 +1061,77 @@ xray_fetch_verified() { # каталог; кладёт xray.zip, 0 – сумм�
   return 1
 }
 xray_install_fallback() {
-  local d bin
-  d=$(mktemp -d)
-  if ! command -v unzip >/dev/null; then
+  local d bin arch_bin version old_version attempt main_pid
+  d=$(mktemp -d) || return 1
+  if ! command -v unzip >/dev/null 2>&1; then
     wait_apt_idle
-    apt-get install -y -qq unzip >/dev/null || { warn "Не удалось поставить unzip – запасной путь загрузки ядра недоступен."; rm -rf "$d"; return 0; }
+    apt-get install -y -qq unzip >/dev/null || { rm -rf "$d"; warn "Не удалось установить unzip."; return 1; }
   fi
-  bin=$(ls /usr/local/x-ui/bin/xray-linux-* 2>/dev/null | head -n 1) || true
-  if [[ -n $bin ]] && xray_fetch_verified "$d" && unzip -q -o "$d/xray.zip" xray -d "$d"; then
-    install -m 755 "$d/xray" "$bin.new" && mv -f "$bin.new" "$bin"
-    systemctl restart x-ui
-    wait_panel
+  case "$(uname -m)" in
+    x86_64|amd64) arch_bin=amd64 ;;
+    aarch64|arm64) arch_bin=arm64 ;;
+    *) rm -rf "$d"; warn "Неподдерживаемая архитектура для Xray."; return 1 ;;
+  esac
+  bin="/usr/local/x-ui/bin/xray-linux-$arch_bin"
+  [[ -x $bin ]] || { rm -rf "$d"; warn "Не найден бинарник Xray $bin."; return 1; }
+  old_version=$("$bin" version 2>/dev/null | awk 'NR==1 {print "v" $2}')
+  main_pid=$(systemctl show -p MainPID --value x-ui 2>/dev/null || true)
+  if [[ $old_version == "$XRAY_CORE" && $main_pid =~ ^[1-9][0-9]*$ ]] \
+    && pgrep -P "$main_pid" -f '(^|/)xray-linux-[^ ]*([[:space:]]|$)' >/dev/null 2>&1; then
+    rm -rf "$d"; return 0
   fi
+  if ! xray_fetch_verified "$d"; then
+    rm -rf "$d"; warn "Не удалось скачать архив Xray $XRAY_CORE с проверенной SHA256."; return 1
+  fi
+  unzip -tq "$d/xray.zip" >/dev/null || { rm -rf "$d"; warn "Архив Xray повреждён."; return 1; }
+  unzip -p "$d/xray.zip" xray >"$d/xray" || { rm -rf "$d"; warn "В архиве нет бинарника xray."; return 1; }
+  chmod 755 "$d/xray"
+  version=$("$d/xray" version 2>/dev/null | awk 'NR==1 {print "v" $2}')
+  [[ $version == "$XRAY_CORE" ]] || { rm -rf "$d"; warn "В архиве ожидался Xray $XRAY_CORE, получен ${version:-?}."; return 1; }
+  [[ -s /usr/local/x-ui/bin/config.json ]] || { rm -rf "$d"; warn "Нет конфигурации Xray для проверки."; return 1; }
+  "$d/xray" run -test -c /usr/local/x-ui/bin/config.json >/dev/null 2>&1 || {
+    rm -rf "$d"; warn "Конфигурация не совместима с Xray $XRAY_CORE; текущий бинарник не менял."; return 1;
+  }
+  old_version=$("$bin" version 2>/dev/null | awk 'NR==1 {print "v" $2}')
+  cp -a "$bin" "$d/xray.before" || { rm -rf "$d"; return 1; }
+  install -m 755 "$d/xray" "$bin.new" && mv -f "$bin.new" "$bin" || {
+    rm -f "$bin.new"; rm -rf "$d"; warn "Не удалось атомарно заменить Xray."; return 1;
+  }
+  systemctl restart x-ui || true
+  wait_panel || true
+  for attempt in $(seq 1 30); do
+    main_pid=$(systemctl show -p MainPID --value x-ui 2>/dev/null || true)
+    if [[ $main_pid =~ ^[1-9][0-9]*$ ]] && pgrep -P "$main_pid" -f '(^|/)xray-linux-[^ ]*([[:space:]]|$)' >/dev/null 2>&1; then
+      version=$("$bin" version 2>/dev/null | awk 'NR==1 {print "v" $2}')
+      if [[ $version == "$XRAY_CORE" ]]; then rm -rf "$d"; return 0; fi
+    fi
+    sleep 1
+  done
+  warn "Xray $XRAY_CORE не запустился после замены; возвращаю прежний бинарник ($old_version)."
+  install -m 755 "$d/xray.before" "$bin"
+  systemctl restart x-ui || true
+  wait_panel || true
   rm -rf "$d"
+  return 1
 }
 
 set_xray_core() {
   local cur_core
   cur_core=$(/usr/local/x-ui/bin/xray-linux-* version 2>/dev/null | awk 'NR==1 {print "v" $2}')
   if [[ $cur_core != "$XRAY_CORE" ]]; then
-    say "Ставлю ядро Xray $XRAY_CORE (совместимо с Hiddify, Mihomo и другими клиентами)"
-    # 3X-UI 3.9 бывает отвечает ошибкой «GitHub API error», хотя ядро уже заменено: ответ не считаем
-    # проверкой, смотрим на версию ядра ниже.
-    spin_start "Ставлю ядро Xray"
-    (api POST "server/installXray/$XRAY_CORE" '{}' >/dev/null) 2>/dev/null || warn "Панель не подтвердила смену ядра – проверяю версию сам."
-    for _ in $(seq 1 30); do
-      cur_core=$(/usr/local/x-ui/bin/xray-linux-* version 2>/dev/null | awk 'NR==1 {print "v" $2}')
-      [[ $cur_core == "$XRAY_CORE" ]] && break
-      sleep 2
-    done
-    spin_stop
-    if [[ $cur_core != "$XRAY_CORE" ]]; then
-      warn "Панель не смогла скачать ядро с GitHub – пробую запасной путь: зеркало с проверкой SHA256."
-      xray_install_fallback
-      cur_core=$(/usr/local/x-ui/bin/xray-linux-* version 2>/dev/null | awk 'NR==1 {print "v" $2}')
-    fi
-    [[ $cur_core == "$XRAY_CORE" ]] || later "Не удалось сменить ядро Xray (сейчас $cur_core). Клиенты на Mihomo и sing-box могут не подключиться."
+    say "Устанавливаю закреплённое ядро Xray $XRAY_CORE напрямую, без API-обновления панели"
+  else
+    say "Проверяю запуск закреплённого ядра Xray $XRAY_CORE"
   fi
-}
-
-# Порты SSH, на которых сервер слушает сейчас: из настроек sshd, из ss (в Ubuntu 24.04 порт держит
-# systemd, но сам sshd тоже в списке) и порт текущего подключения. Нужны, чтобы ufw не запер вас.
-ssh_ports() {
-  { sshd -T 2>/dev/null | awk '$1 == "port" {print $2}'
-    ss -H -ltnp 2>/dev/null | awk '/"sshd"/ {n = split($4, a, ":"); print a[n]}'
-    awk '{print $4}' <<<"${SSH_CONNECTION:-}"
-  } | grep -E '^[0-9]{1,5}$' | sort -un || true
-}
-
-# Let's Encrypt проверяет сервер по порту 80. Если ufw уже включён (остался после прошлой установки или включён на образе
-# хостера), он этот порт закрыл бы, и сертификат не выдастся («Timeout during connect»). Открываем порт заранее;
-# нужен ли он потом, решает setup_ufw.
-UFW_OPENED_80=no
-ufw_open_80() {
-  [[ ${UFW:-yes} == yes ]] || return 0
-  command -v ufw >/dev/null 2>&1 || return 0
-  ufw status 2>/dev/null | grep -q '^Status: active' || return 0
-  ufw status 2>/dev/null | grep -qE '^80(/tcp)? +ALLOW' && return 0
-  ufw allow 80/tcp >/dev/null 2>&1 && UFW_OPENED_80=yes
-  return 0
-}
-
-setup_ufw() {
-  local ssh_port o
-  ssh_port=$(ssh_ports)
-  for o in ${ssh_port:-22}; do OPEN+=("$o/tcp"); done
-  ok "ufw: открыто ${#OPEN[@]} портов (${OPEN[*]}), панель не торчит наружу"
-  for o in "${OPEN[@]}"; do ufw allow "$o" >/dev/null; done
-  ufw --force enable >/dev/null || later "ufw не включился (так бывает в контейнерах) – откройте порты у хостера вручную."
-  if [[ $UFW_OPENED_80 == yes && " ${OPEN[*]} " != *" 80/tcp "* ]]; then ufw delete allow 80/tcp >/dev/null 2>&1 || true; fi
+  spin_start "Проверяю и устанавливаю ядро Xray"
+  if ! xray_install_fallback; then
+    spin_stop
+    die "Не удалось установить или запустить Xray $XRAY_CORE. Прежний бинарник восстановлен; журнал: journalctl -u x-ui -n 80"
+  fi
+  spin_stop
+  cur_core=$(/usr/local/x-ui/bin/xray-linux-* version 2>/dev/null | awk 'NR==1 {print "v" $2}')
+  [[ $cur_core == "$XRAY_CORE" ]] || die "После установки ожидался Xray $XRAY_CORE, сейчас ${cur_core:-?}."
+  say "Xray $cur_core установлен и запущен."
 }
 
 # ---------- сертификат ----------
