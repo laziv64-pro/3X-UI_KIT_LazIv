@@ -1,0 +1,352 @@
+#!/usr/bin/env bash
+# Configure the optional VLESS/REALITY RU<->EU inter-server transport.
+# Local Xray template updates are additive; no user-routing rules are installed.
+set -Eeuo pipefail
+export LC_ALL=C.UTF-8
+
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+BUILDER="$HERE/xray-cascade-config.py"
+XUI_ENV=/etc/x-ui/install-result.env
+KIT_ENV=/etc/kit/kit.env
+PAIR_DEFAULT=/etc/kit/cascade/eu-peer.json
+REMARK="LazIv RU-EU"
+TRANSPORT_TAG="laziv-eu-transport"
+
+say() { printf '==> %s\n' "$*"; }
+warn() { printf '!  %s\n' "$*" >&2; }
+die() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'USAGE'
+VLESS/Xray inter-server transport for LazIv
+
+EU server:
+  cascade-xray.sh server [--port PORT] [--public-port PORT]
+    [--ipv4 ADDRESS] [--ipv6 ADDRESS] [--sni NAME --target HOST:PORT]
+    [--peer-file PATH] [--open-firewall]
+
+RU server:
+  cascade-xray.sh client --peer-file PATH [--no-test]
+
+Check:
+  cascade-xray.sh test
+
+Server creates a VLESS + REALITY + Vision inbound and a root-only peer bundle.
+Client adds the IPv6-first / IPv4-fallback transport to the Xray template.
+Neither command adds routing rules for user traffic.
+For NAT, provide public endpoint addresses and configure the provider firewall
+and port forwarding separately. Local UFW is changed only with --open-firewall.
+USAGE
+}
+
+require_root() {
+  [[ $EUID -eq 0 ]] || die "Запустите от root."
+  command -v jq >/dev/null 2>&1 || die "Нужен jq."
+  command -v curl >/dev/null 2>&1 || die "Нужен curl."
+  command -v python3 >/dev/null 2>&1 || die "Нужен python3."
+  [[ -x $BUILDER ]] || die "Не найден генератор $BUILDER."
+}
+
+load_panel() {
+  [[ -r $XUI_ENV ]] || die "Нет $XUI_ENV. Сначала установите 3X-UI."
+  # shellcheck disable=SC1090
+  . "$XUI_ENV"
+  if [[ -r $KIT_ENV ]]; then
+    # shellcheck disable=SC1090
+    . "$KIT_ENV"
+  fi
+  [[ ${XUI_PANEL_PORT-} =~ ^[0-9]{1,5}$ ]] || die "Нет корректного XUI_PANEL_PORT."
+  [[ ${XUI_API_TOKEN-} =~ ^[A-Za-z0-9._+/=-]{16,200}$ ]] || die "Нет корректного XUI_API_TOKEN."
+  local base_path=${XUI_WEB_BASE_PATH-}
+  base_path=${base_path#/}; base_path=${base_path%/}
+  local suffix=""
+  [[ -z $base_path ]] || suffix="/$base_path"
+  local scheme
+  for scheme in https http; do
+    API="$scheme://127.0.0.1:$XUI_PANEL_PORT$suffix/panel/api"
+    if curl -fsSk -m 5 -o /dev/null -H "Authorization: Bearer $XUI_API_TOKEN" \
+      "$API/server/getNewUUID" 2>/dev/null; then return 0; fi
+  done
+  die "Локальная API 3X-UI не отвечает. Проверьте x-ui.service и токен."
+}
+
+api_raw() { # GET|POST path [JSON body]
+  local method=$1 path=$2 body=${3:-'{}'} response
+  if [[ $method == GET ]]; then
+    response=$(curl -sSk -m 20 -H "Authorization: Bearer $XUI_API_TOKEN" "$API/$path") \
+      || die "Нет ответа API: $path"
+  else
+    response=$(curl -sSk -m 30 -H "Authorization: Bearer $XUI_API_TOKEN" \
+      -H 'Content-Type: application/json' -X "$method" --data-binary "$body" "$API/$path") \
+      || die "Нет ответа API: $path"
+  fi
+  [[ $(jq -r '.success // false' <<<"$response") == true ]] || \
+    die "API $path: $(jq -r '.msg // .message // .' <<<"$response" | head -c 400)"
+  printf '%s' "$response"
+}
+
+api_obj() {
+  local response
+  response=$(api_raw "$@")
+  jq -c '.obj // empty' <<<"$response"
+}
+
+valid_ip() {
+  python3 - "$1" "$2" <<'PY' >/dev/null 2>&1
+import ipaddress, sys
+try:
+    a = ipaddress.ip_address(sys.argv[1])
+    raise SystemExit(0 if a.version == int(sys.argv[2]) and not
+                     (a.is_loopback or a.is_link_local or a.is_multicast or a.is_unspecified) else 1)
+except ValueError:
+    raise SystemExit(1)
+PY
+}
+
+detect_ipv6() {
+  ip -o -6 addr show scope global 2>/dev/null \
+    | awk '$0 !~ / tentative| deprecated| temporary/ {split($4,a,"/"); print a[1]}' \
+    | while IFS= read -r address; do
+        if valid_ip "$address" 6; then printf '%s\n' "$address"; break; fi
+      done
+}
+
+discover_reality_profile() {
+  local inbounds
+  inbounds=$(api_obj GET inbounds/list)
+  jq -r '
+    [
+      .[]? | select(.enable == true and .protocol == "vless")
+      | (.streamSettings | if type == "string" then fromjson else . end) as $stream
+      | select($stream.security == "reality")
+      | select(($stream.realitySettings.serverNames // []) | length > 0)
+      | [$stream.realitySettings.serverNames[0],
+         ($stream.realitySettings.target // $stream.realitySettings.dest // "")]
+      | @tsv
+    ][0] // empty
+  ' <<<"$inbounds"
+}
+
+cmd_server() {
+  local port=24443 public_port="" ipv4="" ipv6="" sni="" target=""
+  local peer_file=$PAIR_DEFAULT open_firewall=no
+  while (($#)); do
+    case "$1" in
+      --port) (($# >= 2)) || die "--port требует значение"; port=$2; shift 2 ;;
+      --public-port) (($# >= 2)) || die "--public-port требует значение"; public_port=$2; shift 2 ;;
+      --ipv4) (($# >= 2)) || die "--ipv4 требует значение"; ipv4=$2; shift 2 ;;
+      --ipv6) (($# >= 2)) || die "--ipv6 требует значение"; ipv6=$2; shift 2 ;;
+      --sni) (($# >= 2)) || die "--sni требует значение"; sni=$2; shift 2 ;;
+      --target) (($# >= 2)) || die "--target требует значение"; target=$2; shift 2 ;;
+      --peer-file) (($# >= 2)) || die "--peer-file требует путь"; peer_file=$2; shift 2 ;;
+      --open-firewall) open_firewall=yes; shift ;;
+      -h|--help) usage; return 0 ;;
+      *) die "Неизвестный параметр server: $1" ;;
+    esac
+  done
+
+  [[ $port =~ ^[0-9]{1,5}$ ]] && ((port >= 1 && port <= 65535)) || die "Некорректный локальный порт."
+  [[ -n $public_port ]] || public_port=$port
+  [[ $public_port =~ ^[0-9]{1,5}$ ]] && ((public_port >= 1 && public_port <= 65535)) || die "Некорректный публичный порт."
+  [[ -n $ipv4 ]] || ipv4=${HOST-}
+  [[ -n $ipv6 ]] || ipv6=$(detect_ipv6 || true)
+  [[ -n $ipv4 ]] && valid_ip "$ipv4" 4 || ipv4=""
+  [[ -n $ipv6 ]] && valid_ip "$ipv6" 6 || ipv6=""
+  [[ -n $ipv4 || -n $ipv6 ]] || die "Не найден endpoint. Передайте --ipv4 и/или --ipv6."
+  [[ ! -e $peer_file ]] || die "Файл $peer_file уже существует. Укажите другой --peer-file."
+
+  local inbounds count profile
+  inbounds=$(api_obj GET inbounds/list)
+  count=$(jq -r --arg r "$REMARK" '[.[]? | select(.remark == $r)] | length' <<<"$inbounds")
+  [[ $count == 0 ]] || die "Inbound '$REMARK' уже существует. Не создаю дубликат."
+  count=$(jq -r --argjson p "$port" '[.[]? | select(.port == $p)] | length' <<<"$inbounds")
+  [[ $count == 0 ]] || die "Порт $port уже используется другим inbound."
+  ss -H -ltn "sport = :$port" 2>/dev/null | grep -q . && die "Порт $port/tcp уже занят локальным процессом."
+
+  if [[ -z $sni || -z $target ]]; then
+    profile=$(discover_reality_profile)
+    [[ -n $profile ]] || die "Нет существующего REALITY профиля. Передайте --sni и --target."
+    local old_sni old_target
+    IFS=$'\t' read -r old_sni old_target <<<"$profile"
+    [[ -n $sni ]] || sni=$old_sni
+    [[ -n $target ]] || target=$old_target
+  fi
+  [[ -n $target ]] || target="$sni:443"
+  python3 - "$sni" "$target" <<'PY' >/dev/null || die "Некорректные --sni или --target."
+import re, sys
+sni, target = sys.argv[1:]
+labels = sni.rstrip(".").split(".")
+if len(labels) < 2 or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", x) for x in labels):
+    raise SystemExit(1)
+if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}:[0-9]{1,5}", target):
+    raise SystemExit(1)
+if not 1 <= int(target.rsplit(":", 1)[1]) <= 65535:
+    raise SystemExit(1)
+PY
+
+  local keys private_key public_key user_id short_id settings stream body response
+  keys=$(api_obj GET server/getNewX25519Cert)
+  private_key=$(jq -r '.privateKey // empty' <<<"$keys")
+  public_key=$(jq -r '.publicKey // empty' <<<"$keys")
+  [[ -n $private_key && -n $public_key ]] || die "Панель не вернула пару X25519."
+  user_id=$(cat /proc/sys/kernel/random/uuid)
+  short_id=$(openssl rand -hex 8)
+  settings=$(jq -nc --arg id "$user_id" '{
+    clients: [{id: $id, email: "laziv-ru-eu", enable: true, flow: "xtls-rprx-vision"}],
+    decryption: "none", fallbacks: []
+  }')
+  stream=$(jq -nc --arg sni "$sni" --arg target "$target" --arg sid "$short_id" \
+    --arg private "$private_key" --arg public "$public_key" '{
+      network: "tcp", security: "reality", externalProxy: [],
+      realitySettings: {
+        show: false, xver: 0, target: $target, serverNames: [$sni],
+        privateKey: $private, minClientVer: "", maxClientVer: "", maxTimediff: 0,
+        shortIds: [$sid],
+        settings: {publicKey: $public, fingerprint: "chrome", serverName: "", spiderX: "/"}
+      },
+      tcpSettings: {acceptProxyProtocol: false, header: {type: "none"}}
+    }')
+  body=$(jq -nc --arg remark "$REMARK" --argjson port "$port" --arg settings "$settings" --arg stream "$stream" '{
+    remark: $remark, enable: true, listen: "", port: $port, protocol: "vless",
+    settings: $settings, streamSettings: $stream, sniffing: "{\"enabled\":false}",
+    expiryTime: 0, total: 0
+  }')
+
+  install -d -m 700 "$(dirname "$peer_file")"
+  local peer_tmp
+  peer_tmp=$(mktemp "$(dirname "$peer_file")/.eu-peer.XXXXXX")
+  chmod 600 "$peer_tmp"
+  jq -nc --arg ipv4 "$ipv4" --arg ipv6 "$ipv6" --argjson port "$public_port" \
+    --arg id "$user_id" --arg pub "$public_key" --arg sid "$short_id" --arg sni "$sni" '{
+      schema_version: 1, transport: "vless-reality", role: "eu-exit",
+      endpoints: ((if $ipv6 != "" then {ipv6: $ipv6} else {} end)
+                  + (if $ipv4 != "" then {ipv4: $ipv4} else {} end)),
+      port: $port, uuid: $id, public_key: $pub, short_id: $sid,
+      server_name: $sni, flow: "xtls-rprx-vision"
+    }' >"$peer_tmp"
+
+  response=$(api_raw POST inbounds/add "$body")
+  local inbound_id
+  inbound_id=$(jq -r '.obj.id // empty' <<<"$response")
+  [[ -n $inbound_id ]] || { rm -f "$peer_tmp"; die "Inbound создан, но API не вернула ID."; }
+  mv -f "$peer_tmp" "$peer_file"
+  chmod 600 "$peer_file"
+
+  if [[ $open_firewall == yes ]]; then
+    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+      if [[ -n $ipv6 && -f /etc/default/ufw ]] && ! grep -qE '^IPV6=yes$' /etc/default/ufw; then
+        warn "В UFW не включена обработка IPv6 (IPV6=yes); проверьте IPv6 firewall отдельно."
+      fi
+      ufw allow "$port/tcp" comment "LazIv RU-EU Xray" >/dev/null
+      say "Добавлено правило UFW для $port/tcp."
+    else
+      warn "UFW не активен; его не включал. Настройте firewall самостоятельно."
+    fi
+  fi
+
+  say "Создан inbound '$REMARK' (ID $inbound_id), локальный порт $port/tcp."
+  say "Файл сопряжения (права 600): $peer_file"
+  say "Для NAT настройте проброс внешнего $public_port/tcp на локальный $port/tcp."
+  say "Также разрешите порт в firewall провайдера и передайте peer-файл на RU по scp."
+}
+
+get_xray_wrapper() {
+  local response
+  response=$(api_raw POST xray/ '{}')
+  jq -er '.obj | if type == "string" then fromjson else . end' <<<"$response"
+}
+
+update_xray_template() { # template test URL
+  local template=$1 test_url=$2 response
+  response=$(curl -sSk -m 40 -H "Authorization: Bearer $XUI_API_TOKEN" \
+    -F "xraySetting=$template" -F "outboundTestUrl=$test_url" "$API/xray/update") \
+    || die "Ошибка запроса xray/update."
+  [[ $(jq -r '.success // false' <<<"$response") == true ]] || \
+    die "3X-UI не приняла Xray template: $(jq -r '.msg // .message // .' <<<"$response" | head -c 400)"
+}
+
+cmd_client() {
+  local peer_file="" no_test=no
+  while (($#)); do
+    case "$1" in
+      --peer-file) (($# >= 2)) || die "--peer-file требует путь"; peer_file=$2; shift 2 ;;
+      --no-test) no_test=yes; shift ;;
+      -h|--help) usage; return 0 ;;
+      *) die "Неизвестный параметр client: $1" ;;
+    esac
+  done
+  [[ -n $peer_file && -r $peer_file ]] || die "Укажите --peer-file PATH."
+  if [[ $(stat -c '%a' "$peer_file" 2>/dev/null || true) != 600 ]]; then
+    warn "Защитите файл сопряжения: chmod 600 '$peer_file'."
+  fi
+
+  local tmp wrapper test_url backup_dir backup
+  tmp=$(mktemp -d /tmp/laziv-cascade.XXXXXX)
+  chmod 700 "$tmp"
+  trap 'rm -rf -- "$tmp"' RETURN
+  wrapper=$(get_xray_wrapper) || die "Не удалось получить Xray template."
+  jq -c '.xraySetting' <<<"$wrapper" >"$tmp/current.json"
+  test_url=$(jq -r '.outboundTestUrl // "https://www.google.com/generate_204"' <<<"$wrapper")
+  python3 "$BUILDER" build-client --peer "$peer_file" --template "$tmp/current.json" \
+    --output "$tmp/updated.json" --outbounds-output "$tmp/outbounds.json" \
+    || die "Peer-файл или Xray template не прошли проверку."
+
+  backup_dir=/etc/kit/cascade/backup
+  install -d -m 700 "$backup_dir"
+  backup="$backup_dir/xray-template-$(date -u '+%Y%m%dT%H%M%SZ').json"
+  cp "$tmp/current.json" "$backup"
+  chmod 600 "$backup"
+
+  if [[ $no_test == no ]]; then
+    local test_response
+    test_response=$(curl -sSk -m 90 -H "Authorization: Bearer $XUI_API_TOKEN" \
+      -F "outbounds=$(cat "$tmp/outbounds.json")" -F "mode=real" "$API/xray/testOutbounds" || true)
+    if [[ $(jq -r '.success // false' <<<"$test_response" 2>/dev/null || true) == true ]]; then
+      say "Предварительная проверка outbound выполнена; результаты:"
+      jq -c '.obj // .msg // .' <<<"$test_response"
+    else
+      warn "Предварительная проверка недоступна/неуспешна. Транспорт можно установить, но до включения маршрутизации проверьте соединение."
+    fi
+  fi
+
+  if ! update_xray_template "$(cat "$tmp/updated.json")" "$test_url"; then
+    warn "Пробую вернуть прежний Xray template."
+    update_xray_template "$(cat "$tmp/current.json")" "$test_url" \
+      || warn "Автоматический откат не подтверждён; резервная копия: $backup"
+    die "Не удалось применить транспорт. Резервная копия: $backup"
+  fi
+
+  say "VLESS/REALITY transport добавлен в Xray template."
+  say "Резервная копия: $backup"
+  say "Тег транспорта: $TRANSPORT_TAG"
+  say "Маршрутизация пользователей не менялась; транспорт пока не используется их трафиком."
+}
+
+cmd_test() {
+  local wrapper tmp response
+  wrapper=$(get_xray_wrapper) || die "Не удалось получить Xray template."
+  tmp=$(mktemp)
+  trap 'rm -f -- "$tmp"' RETURN
+  jq -c '[.xraySetting.outbounds[]? | select(.tag == "laziv-eu-v6" or .tag == "laziv-eu-v4")]' <<<"$wrapper" >"$tmp"
+  [[ $(jq 'length' "$tmp") -gt 0 ]] || die "LazIv VLESS outbound не найден. Сначала выполните client."
+  response=$(curl -sSk -m 90 -H "Authorization: Bearer $XUI_API_TOKEN" \
+    -F "outbounds=$(cat "$tmp")" -F "mode=real" "$API/xray/testOutbounds") \
+    || die "Ошибка вызова xray/testOutbounds."
+  [[ $(jq -r '.success // false' <<<"$response") == true ]] \
+    || die "Проверка outbound завершилась ошибкой: $(jq -r '.msg // .' <<<"$response" | head -c 400)"
+  jq -c '.obj // .msg // .' <<<"$response"
+}
+
+main() {
+  local command=${1-}
+  [[ -n $command ]] || { usage; return 2; }
+  shift || true
+  case "$command" in
+    -h|--help|help) usage ;;
+    server) require_root; load_panel; cmd_server "$@" ;;
+    client) require_root; load_panel; cmd_client "$@" ;;
+    test) require_root; load_panel; cmd_test "$@" ;;
+    *) die "Неизвестная команда: $command" ;;
+  esac
+}
+main "$@"
