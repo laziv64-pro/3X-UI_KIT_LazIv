@@ -9,6 +9,10 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "laziv" / "network-detect.sh"
 
+FAKE_CURL = r'''#!/usr/bin/env bash
+exit 1
+'''
+
 FAKE_IP = r'''#!/usr/bin/env bash
 set -eu
 if [[ "$1" == "-o" && "$2" == "-4" ]]; then
@@ -24,13 +28,16 @@ fi
 
 
 class NetworkDetect(unittest.TestCase):
-    def run_report(self, **extra):
+    def run_report(self, *args, **extra):
         with tempfile.TemporaryDirectory() as temp:
             bin_dir = pathlib.Path(temp) / "bin"
             bin_dir.mkdir()
             fake_ip = bin_dir / "ip"
             fake_ip.write_text(FAKE_IP, encoding="utf-8")
             fake_ip.chmod(0o755)
+            fake_curl = bin_dir / "curl"
+            fake_curl.write_text(FAKE_CURL, encoding="utf-8")
+            fake_curl.chmod(0o755)
             env = os.environ.copy()
             env.update({
                 "PATH": str(bin_dir) + os.pathsep + env["PATH"],
@@ -43,7 +50,7 @@ class NetworkDetect(unittest.TestCase):
             env.update(extra)
             env.pop("KIT_NET_SKIP_PUBLIC_CHECK", None)
             proc = subprocess.run(
-                ["bash", str(SCRIPT), "--json", "--role", "ru-entry"],
+                ["bash", str(SCRIPT), "--json", "--role", "ru-entry", *args],
                 env=env, capture_output=True, text=True, check=False,
             )
             return proc
@@ -88,10 +95,7 @@ class NetworkDetect(unittest.TestCase):
         self.assertTrue(report["ipv4"]["source_is_cgnat_range"])
 
     def test_no_public_check_marks_nat_assessment_not_assessed(self):
-        result = subprocess.run(
-            ["bash", str(SCRIPT), "--json", "--no-public-check"],
-            capture_output=True, text=True, check=False,
-        )
+        result = self.run_report("--no-public-check")
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report["nat_assessment"], "not_assessed")
