@@ -255,7 +255,9 @@ def build_client_config(
 
     # No routing rule is created here. User traffic stays on its current route
     # until the later RU Direct / Foreign via EU routing stage is explicitly enabled.
-    return template, transport_outbounds
+    # The preflight test endpoint should test only dialable peer outbounds, not the blackhole sink.
+    test_outbounds = [item for item in transport_outbounds if item.get("protocol") == "vless"]
+    return template, test_outbounds
 
 
 def main() -> int:
