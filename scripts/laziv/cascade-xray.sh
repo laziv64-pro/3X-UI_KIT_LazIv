@@ -82,7 +82,7 @@ api_raw() { # GET path
   [[ ${1:-} == GET ]] || die "api_raw разрешает только GET; для POST используйте file-based helper."
   local path=${2:-} response
   [[ -n $path ]] || die "Не указан API path."
-  response=$(curl -sSk -m 20 -H @<(printf 'Authorization: Bearer %s\\n' "$XUI_API_TOKEN") "$API/$path") \
+  response=$(curl -sSk -m 20 -H @<(printf 'Authorization: Bearer %s\n' "$XUI_API_TOKEN") "$API/$path") \
     || die "Нет ответа API: $path"
   [[ $(jq -r '.success // false' <<<"$response") == true ]] || \
     die "API $path: $(jq -r '.msg // .message // .' <<<"$response" | head -c 400)"
@@ -91,7 +91,7 @@ api_raw() { # GET path
 
 api_post_empty() { # path (no request body)
   local path=$1 response
-  response=$(curl -sSk -m 20 -X POST -H @<(printf 'Authorization: Bearer %s\\n' "$XUI_API_TOKEN") "$API/$path") \
+  response=$(curl -sSk -m 20 -X POST -H @<(printf 'Authorization: Bearer %s\n' "$XUI_API_TOKEN") "$API/$path") \
     || die "Нет ответа API: $path"
   [[ $(jq -r '.success // false' <<<"$response") == true ]] || \
     die "API $path: $(jq -r '.msg // .message // .' <<<"$response" | head -c 400)"
