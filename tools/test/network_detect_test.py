@@ -45,14 +45,12 @@ class NetworkDetect(unittest.TestCase):
             env = os.environ.copy()
             env.update({
                 "PATH": str(bin_dir) + os.pathsep + env["PATH"],
-                "KIT_NET_SKIP_PUBLIC_CHECK": "1",
                 "FAKE_V4_ADDR": "",
                 "FAKE_V6_ADDR": "",
                 "FAKE_V4_ROUTE_SRC": "",
                 "FAKE_V6_ROUTE_SRC": "",
             })
             env.update(extra)
-            env.pop("KIT_NET_SKIP_PUBLIC_CHECK", None)
             proc = subprocess.run(
                 ["bash", str(SCRIPT), "--json", "--role", "ru-entry", *args],
                 env=env, capture_output=True, text=True, check=False,
@@ -71,6 +69,8 @@ class NetworkDetect(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report["role_label"], "ru-entry")
+        self.assertTrue(report["ipv4"]["default_route_observed"])
+        self.assertTrue(report["ipv4"]["route_to_probe_observed"])
         self.assertEqual(report["nat_assessment"], "public_address_matches_local_interface")
         self.assertFalse(report["ipv4"]["address_translation_suspected"])
         self.assertFalse(report["ipv6"]["address_translation_suspected"])
