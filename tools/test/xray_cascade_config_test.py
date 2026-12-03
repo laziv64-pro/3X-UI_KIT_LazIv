@@ -95,12 +95,13 @@ class XrayCascadeConfigTests(unittest.TestCase):
         template = deepcopy(BASE_TEMPLATE)
         template["observatory"] = {
             "subjectSelector": ["other-node"],
-            "probeURL": "https://example.org/ping",
+            "probeUrl": "https://example.org/ping",
             "probeInterval": "15s",
             "enableConcurrency": False,
         }
         config, _ = self.build(template=template)
         self.assertEqual(config["observatory"]["probeURL"], "https://example.org/ping")
+        self.assertNotIn("probeUrl", config["observatory"])
         self.assertEqual(config["observatory"]["probeInterval"], "15s")
         self.assertFalse(config["observatory"]["enableConcurrency"])
         self.assertIn("other-node", config["observatory"]["subjectSelector"])
