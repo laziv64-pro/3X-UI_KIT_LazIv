@@ -12,7 +12,12 @@ PAIR_DEFAULT=/etc/kit/cascade/eu-peer.json
 REMARK="LazIv RU-EU"
 TRANSPORT_TAG="laziv-eu-transport"
 CLEANUP_PATH=""
-trap '[[ -z $CLEANUP_PATH ]] || rm -rf -- "$CLEANUP_PATH"' EXIT
+CLEANUP_FILE=""
+cleanup_temporary_files() {
+  [[ -z $CLEANUP_FILE ]] || rm -f -- "$CLEANUP_FILE"
+  [[ -z $CLEANUP_PATH ]] || rm -rf -- "$CLEANUP_PATH"
+}
+trap cleanup_temporary_files EXIT
 
 say() { printf '==> %s\n' "$*"; }
 warn() { printf '!  %s\n' "$*" >&2; }
@@ -231,7 +236,7 @@ PY
   stream_file="$server_tmp/stream.json"
   body_file="$server_tmp/inbound.json"
 
-  printf '{"uuid":"%s","privateKey":"%s"}\\n' "$user_id" "$private_key" >"$auth_file"
+  printf '{"uuid":"%s","privateKey":"%s"}\n' "$user_id" "$private_key" >"$auth_file"
   chmod 600 "$auth_file"
   jq -nc --slurpfile auth "$auth_file" --arg email "$client_email" '{
     clients: [{id: $auth[0].uuid, email: $email, enable: true, flow: "xtls-rprx-vision"}],
@@ -277,6 +282,7 @@ PY
   [[ -n $inbound_id ]] || die "Inbound создан, но API не вернула ID."
 
   peer_tmp=$(mktemp "$peer_dir/.eu-peer.XXXXXX")
+  CLEANUP_FILE=$peer_tmp
   chmod 600 "$peer_tmp"
   jq -nc --arg ipv4 "$ipv4" --arg ipv6 "$ipv6" --argjson port "$public_port" \
     --slurpfile auth "$auth_file" --arg pub "$public_key" --arg sid "$short_id" --arg sni "$sni" '{
@@ -288,6 +294,7 @@ PY
     }' >"$peer_tmp"
   chmod 600 "$peer_tmp"
   mv -f "$peer_tmp" "$peer_file"
+  CLEANUP_FILE=""
   chmod 600 "$peer_file"
 
   if [[ $open_firewall == yes ]]; then
