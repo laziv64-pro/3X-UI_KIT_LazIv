@@ -1074,6 +1074,12 @@ xray_install_fallback() {
   esac
   bin="/usr/local/x-ui/bin/xray-linux-$arch_bin"
   [[ -x $bin ]] || { rm -rf "$d"; warn "Не найден бинарник Xray $bin."; return 1; }
+  old_version=$("$bin" version 2>/dev/null | awk 'NR==1 {print "v" $2}')
+  main_pid=$(systemctl show -p MainPID --value x-ui 2>/dev/null || true)
+  if [[ $old_version == "$XRAY_CORE" && $main_pid =~ ^[1-9][0-9]*$ ]] \
+    && pgrep -P "$main_pid" -f '(^|/)xray-linux-[^ ]*([[:space:]]|$)' >/dev/null 2>&1; then
+    rm -rf "$d"; return 0
+  fi
   if ! xray_fetch_verified "$d"; then
     rm -rf "$d"; warn "Не удалось скачать архив Xray $XRAY_CORE с проверенной SHA256."; return 1
   fi

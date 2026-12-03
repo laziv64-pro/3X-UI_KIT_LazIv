@@ -107,7 +107,7 @@ cmd_bootstrap() {
   systemd_version=$(systemctl --version 2>/dev/null | awk 'NR == 1 {print $2}')
   [[ $systemd_version =~ ^[0-9]+$ ]] && ((systemd_version >= 247)) || die "Нужен systemd версии 247 или новее."
 
-  for package in jq curl python3 openssl iproute2; do
+  for package in jq curl python3 openssl iproute2 unzip; do
     case "$package" in
       iproute2) command -v ip >/dev/null 2>&1 && command -v ss >/dev/null 2>&1 && continue ;;
       *) command -v "$package" >/dev/null 2>&1 && continue ;;
@@ -176,9 +176,13 @@ install_pinned_xray() {
   esac
   bin="/usr/local/x-ui/bin/xray-linux-$bin_arch"
   [[ -x $bin ]] || die "Не найден бинарник Xray $bin."
-  command -v unzip >/dev/null 2>&1 || {
-    apt-get install -y --no-install-recommends unzip || die "Не удалось установить unzip."
-  }
+  version=$("$bin" version 2>/dev/null | awk 'NR==1 {print "v" $2}')
+  pid=$(systemctl show -p MainPID --value x-ui 2>/dev/null || true)
+  if [[ $version == "$XRAY_PIN" && $pid =~ ^[1-9][0-9]*$ ]] \
+    && pgrep -P "$pid" -f '(^|/)xray-linux-[^ ]*([[:space:]]|$)' >/dev/null 2>&1; then
+    say "Xray $XRAY_PIN уже установлен и запущен."; return 0
+  fi
+  command -v unzip >/dev/null 2>&1 || die "Не найдена unzip после установки системных зависимостей."
   d=$(mktemp -d) || die "Не удалось создать временный каталог."
   want=${XRAY_PIN_SHA256[$zip_arch]}
   for base in "${XRAY_PIN_MIRRORS[@]}"; do

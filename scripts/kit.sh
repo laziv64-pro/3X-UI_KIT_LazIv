@@ -1378,6 +1378,12 @@ pin_core() {
   esac
   bin="/usr/local/x-ui/bin/xray-linux-$arch"
   [[ -x $bin ]] || { warn "Не найден бинарник $bin."; return 1; }
+  old=$(xray_version || true)
+  pid=$(systemctl show -p MainPID --value x-ui 2>/dev/null || true)
+  if [[ $old == "$XRAY_PIN" && $pid =~ ^[1-9][0-9]*$ ]] \
+    && pgrep -P "$pid" -f '(^|/)xray-linux-[^ ]*([[:space:]]|$)' >/dev/null 2>&1; then
+    say "Xray $XRAY_PIN уже установлен и запущен."; return 0
+  fi
   if ! command -v unzip >/dev/null 2>&1; then
     apt-get install -y -qq unzip >/dev/null || { warn "Не удалось установить unzip."; return 1; }
   fi
