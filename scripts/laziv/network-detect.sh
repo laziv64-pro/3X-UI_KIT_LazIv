@@ -59,6 +59,8 @@ esac
 command -v ip >/dev/null 2>&1 || { echo "Не найдена команда ip (пакет iproute2)." >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "Нужен python3 для проверки адресов и формирования отчёта." >&2; exit 1; }
 
+default4=$(ip -4 route show default 2>/dev/null | head -n 1 || true)
+default6=$(ip -6 route show default 2>/dev/null | head -n 1 || true)
 route4=$(ip -4 route get 1.1.1.1 2>/dev/null | head -n 1 || true)
 route6=$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | head -n 1 || true)
 addr4=$(ip -o -4 addr show scope global 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="inet") {split($(i+1),a,"/"); print a[1]}}' | sort -u || true)
@@ -130,22 +132,22 @@ HOST_NAME=$(hostname 2>/dev/null || echo unknown)
 OBSERVED_AT=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 
 python3 - "$FORMAT" "$ROLE" "$HOST_NAME" "$OBSERVED_AT" \
-  "$route4" "$route4_dev" "$route4_src" "$addr4" "$public4" "$probe4" \
-  "$route6" "$route6_dev" "$route6_src" "$addr6" "$public6" "$probe6" <<'PY'
+  "$default4" "$route4" "$route4_dev" "$route4_src" "$addr4" "$public4" "$probe4" \
+  "$default6" "$route6" "$route6_dev" "$route6_src" "$addr6" "$public6" "$probe6" <<'PY'
 import ipaddress
 import json
 import sys
 
 (_, output_format, role, hostname, observed_at,
- route4, dev4, src4, raw4, public4, probe4,
- route6, dev6, src6, raw6, public6, probe6) = sys.argv
+ default4, route4, dev4, src4, raw4, public4, probe4,
+ default6, route6, dev6, src6, raw6, public6, probe6) = sys.argv
 
 def addresses(raw):
     return sorted({item for item in raw.splitlines() if item})
 
-def family_report(version, route, device, source, raw_addresses, public, probe):
+def family_report(version, default_route, route, device, source, raw_addresses, public, probe):
     local = addresses(raw_addresses)
-    matched = (public in local) if public else None
+    matched = ((public == source) if source else (public in local)) if public else None
     source_is_cgnat = False
     source_is_private = False
     if source:
@@ -178,7 +180,8 @@ def family_report(version, route, device, source, raw_addresses, public, probe):
         "version": version,
         "probe": probe,
         "public_egress_address": public or None,
-        "default_route_observed": bool(route),
+        "default_route_observed": bool(default_route),
+        "route_to_probe_observed": bool(route),
         "default_interface": device or None,
         "route_source_address": source or None,
         "global_scope_interface_addresses": local,
@@ -188,8 +191,8 @@ def family_report(version, route, device, source, raw_addresses, public, probe):
         "assessment": assessment,
     }
 
-ipv4 = family_report(4, route4, dev4, src4, raw4, public4, probe4)
-ipv6 = family_report(6, route6, dev6, src6, raw6, public6, probe6)
+ipv4 = family_report(4, default4, route4, dev4, src4, raw4, public4, probe4)
+ipv6 = family_report(6, default6, route6, dev6, src6, raw6, public6, probe6)
 
 suspected = [item["version"] for item in (ipv4, ipv6) if item["address_translation_suspected"]]
 matched = [item["version"] for item in (ipv4, ipv6) if item["public_address_matches_interface"] is True]
@@ -232,7 +235,8 @@ else:
     print(f"Узел: {hostname} | метка роли: {role} | UTC: {observed_at}")
     for label, item in (("IPv4", ipv4), ("IPv6", ipv6)):
         print(f"\n{label}:")
-        print(f"  Маршрут: {'есть' if item['default_route_observed'] else 'не обнаружен'}"
+        print(f"  Default route: {'есть' if item['default_route_observed'] else 'не обнаружен'}"
+              f" | маршрут к контрольному адресу: {'есть' if item['route_to_probe_observed'] else 'нет'}"
               f" | интерфейс: {item['default_interface'] or '—'}"
               f" | source: {item['route_source_address'] or '—'}")
         print(f"  Внешний адрес: {item['public_egress_address'] or 'не определён'}"
