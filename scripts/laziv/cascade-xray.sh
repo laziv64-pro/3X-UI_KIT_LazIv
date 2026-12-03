@@ -96,8 +96,7 @@ valid_ip() {
 import ipaddress, sys
 try:
     a = ipaddress.ip_address(sys.argv[1])
-    raise SystemExit(0 if a.version == int(sys.argv[2]) and not
-                     (a.is_loopback or a.is_link_local or a.is_multicast or a.is_unspecified) else 1)
+    raise SystemExit(0 if a.version == int(sys.argv[2]) and a.is_global else 1)
 except ValueError:
     raise SystemExit(1)
 PY
@@ -129,13 +128,13 @@ discover_reality_profile() {
 
 cmd_server() {
   local port=24443 public_port="" ipv4="" ipv6="" sni="" target=""
-  local peer_file=$PAIR_DEFAULT open_firewall=no
+  local peer_file=$PAIR_DEFAULT open_firewall=no ipv4_given=no ipv6_given=no
   while (($#)); do
     case "$1" in
       --port) (($# >= 2)) || die "--port требует значение"; port=$2; shift 2 ;;
       --public-port) (($# >= 2)) || die "--public-port требует значение"; public_port=$2; shift 2 ;;
-      --ipv4) (($# >= 2)) || die "--ipv4 требует значение"; ipv4=$2; shift 2 ;;
-      --ipv6) (($# >= 2)) || die "--ipv6 требует значение"; ipv6=$2; shift 2 ;;
+      --ipv4) (($# >= 2)) || die "--ipv4 требует значение"; ipv4=$2; ipv4_given=yes; shift 2 ;;
+      --ipv6) (($# >= 2)) || die "--ipv6 требует значение"; ipv6=$2; ipv6_given=yes; shift 2 ;;
       --sni) (($# >= 2)) || die "--sni требует значение"; sni=$2; shift 2 ;;
       --target) (($# >= 2)) || die "--target требует значение"; target=$2; shift 2 ;;
       --peer-file) (($# >= 2)) || die "--peer-file требует путь"; peer_file=$2; shift 2 ;;
@@ -148,11 +147,23 @@ cmd_server() {
   [[ $port =~ ^[0-9]{1,5}$ ]] && ((port >= 1 && port <= 65535)) || die "Некорректный локальный порт."
   [[ -n $public_port ]] || public_port=$port
   [[ $public_port =~ ^[0-9]{1,5}$ ]] && ((public_port >= 1 && public_port <= 65535)) || die "Некорректный публичный порт."
-  [[ -n $ipv4 ]] || ipv4=${HOST-}
-  [[ -n $ipv6 ]] || ipv6=$(detect_ipv6 || true)
-  [[ -n $ipv4 ]] && valid_ip "$ipv4" 4 || ipv4=""
-  [[ -n $ipv6 ]] && valid_ip "$ipv6" 6 || ipv6=""
-  [[ -n $ipv4 || -n $ipv6 ]] || die "Не найден endpoint. Передайте --ipv4 и/или --ipv6."
+  if [[ -n $ipv4 ]]; then
+    valid_ip "$ipv4" 4 || die "--ipv4 должен быть публичным глобальным IPv4."
+  elif [[ $ipv4_given == no && -n ${HOST-} ]]; then
+    if valid_ip "$HOST" 4; then
+      ipv4=$HOST
+    else
+      ipv4=$(getent ahostsv4 "$HOST" 2>/dev/null | awk 'NR == 1 {print $1}' || true)
+      [[ -n $ipv4 ]] && valid_ip "$ipv4" 4 || ipv4=""
+    fi
+  fi
+  if [[ -n $ipv6 ]]; then
+    valid_ip "$ipv6" 6 || die "--ipv6 должен быть публичным глобальным IPv6."
+  elif [[ $ipv6_given == no ]]; then
+    ipv6=$(detect_ipv6 || true)
+    [[ -z $ipv6 ]] || valid_ip "$ipv6" 6 || ipv6=""
+  fi
+  [[ -n $ipv4 || -n $ipv6 ]] || die "Не найден глобальный endpoint. Передайте --ipv4 и/или --ipv6."
   [[ ! -e $peer_file ]] || die "Файл $peer_file уже существует. Укажите другой --peer-file."
 
   local inbounds count profile
@@ -260,9 +271,11 @@ update_xray_template() { # template test URL
   local template=$1 test_url=$2 response
   response=$(curl -sSk -m 40 -H "Authorization: Bearer $XUI_API_TOKEN" \
     -F "xraySetting=$template" -F "outboundTestUrl=$test_url" "$API/xray/update") \
-    || die "Ошибка запроса xray/update."
-  [[ $(jq -r '.success // false' <<<"$response") == true ]] || \
-    die "3X-UI не приняла Xray template: $(jq -r '.msg // .message // .' <<<"$response" | head -c 400)"
+    || { warn "Ошибка запроса xray/update."; return 1; }
+  [[ $(jq -r '.success // false' <<<"$response") == true ]] || {
+    warn "3X-UI не приняла Xray template: $(jq -r '.msg // .message // .' <<<"$response" | head -c 400)"
+    return 1
+  }
 }
 
 cmd_client() {
