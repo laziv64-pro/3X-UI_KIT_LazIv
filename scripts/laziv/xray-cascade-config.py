@@ -7,6 +7,7 @@ does not add routing rules, so installing the transport does not move user traff
 from __future__ import annotations
 
 import argparse
+import base64
 import ipaddress
 import json
 import os
@@ -91,8 +92,18 @@ def _validate_peer(peer: Any) -> dict[str, Any]:
         raise ConfigError("peer bundle uuid must be a valid UUID") from exc
 
     public_key = peer.get("public_key")
-    if not isinstance(public_key, str) or not re.fullmatch(r"[A-Za-z0-9_+=/-]{32,128}", public_key):
-        raise ConfigError("peer bundle public_key is missing or malformed")
+    if not isinstance(public_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", public_key):
+        raise ConfigError("peer bundle public_key must be a 32-byte base64url X25519 key")
+    try:
+        decoded_public_key = base64.b64decode(
+            public_key + "=" * ((4 - len(public_key) % 4) % 4),
+            altchars=b"-_",
+            validate=True,
+        )
+    except (ValueError, base64.binascii.Error) as exc:
+        raise ConfigError("peer bundle public_key is not valid base64url") from exc
+    if len(decoded_public_key) != 32:
+        raise ConfigError("peer bundle public_key must decode to 32 bytes")
 
     short_id = peer.get("short_id")
     if not isinstance(short_id, str) or not re.fullmatch(r"(?:[0-9a-fA-F]{2}){1,8}", short_id):
@@ -236,7 +247,7 @@ def build_client_config(
     if not isinstance(subjects, list) or any(not isinstance(item, str) for item in subjects):
         raise ConfigError("Xray template observatory.subjectSelector must be an array of strings")
     observatory["subjectSelector"] = sorted(set(subjects + observed_tags))
-    observatory.setdefault("probeUrl", probe_url)
+    observatory.setdefault("probeURL", probe_url)
     observatory.setdefault("probeInterval", probe_interval)
     observatory.setdefault("enableConcurrency", True)
 
