@@ -236,7 +236,10 @@ PY
       server_name: $sni, flow: "xtls-rprx-vision"
     }' >"$peer_tmp"
 
-  response=$(api_raw POST inbounds/add "$body")
+  if ! response=$(api_raw POST inbounds/add "$body"); then
+    rm -f "$peer_tmp"
+    die "3X-UI не создала межсерверный inbound; временный peer-файл удалён."
+  fi
   local inbound_id
   inbound_id=$(jq -r '.obj.id // empty' <<<"$response")
   [[ -n $inbound_id ]] || { rm -f "$peer_tmp"; die "Inbound создан, но API не вернула ID."; }
@@ -248,8 +251,11 @@ PY
       if [[ -n $ipv6 && -f /etc/default/ufw ]] && ! grep -qE '^IPV6=yes$' /etc/default/ufw; then
         warn "В UFW не включена обработка IPv6 (IPV6=yes); проверьте IPv6 firewall отдельно."
       fi
-      ufw allow "$port/tcp" comment "LazIv RU-EU Xray" >/dev/null
-      say "Добавлено правило UFW для $port/tcp."
+      if ufw allow "$port/tcp" comment "LazIv RU-EU Xray" >/dev/null; then
+        say "Добавлено правило UFW для $port/tcp."
+      else
+        warn "Не удалось добавить правило UFW. Откройте $port/tcp вручную."
+      fi
     else
       warn "UFW не активен; его не включал. Настройте firewall самостоятельно."
     fi
