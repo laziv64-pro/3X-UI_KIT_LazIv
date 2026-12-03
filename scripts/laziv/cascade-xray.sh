@@ -33,7 +33,7 @@ EU server:
     [--peer-file PATH] [--open-firewall]
 
 RU server:
-  cascade-xray.sh client --peer-file PATH [--no-test]
+  cascade-xray.sh client --peer-file PATH [--probe-url HTTPS_URL] [--probe-interval 30s] [--no-test]
 
 Check:
   cascade-xray.sh test
@@ -344,10 +344,12 @@ update_xray_template() { # template-file test URL
 }
 
 cmd_client() {
-  local peer_file="" no_test=no
+  local peer_file="" no_test=no probe_url="" probe_interval=""
   while (($#)); do
     case "$1" in
       --peer-file) (($# >= 2)) || die "--peer-file требует путь"; peer_file=$2; shift 2 ;;
+      --probe-url) (($# >= 2)) || die "--probe-url требует значение"; probe_url=$2; shift 2 ;;
+      --probe-interval) (($# >= 2)) || die "--probe-interval требует значение"; probe_interval=$2; shift 2 ;;
       --no-test) no_test=yes; shift ;;
       -h|--help) usage; return 0 ;;
       *) die "Неизвестный параметр client: $1" ;;
@@ -365,8 +367,11 @@ cmd_client() {
   wrapper=$(get_xray_wrapper) || die "Не удалось получить Xray template."
   jq -c '.xraySetting' <<<"$wrapper" >"$tmp/current.json"
   test_url=$(jq -r '.outboundTestUrl // "https://www.google.com/generate_204"' <<<"$wrapper")
-  python3 "$BUILDER" build-client --peer "$peer_file" --template "$tmp/current.json" \
-    --output "$tmp/updated.json" --outbounds-output "$tmp/outbounds.json" \
+  local -a build_args=(build-client --peer "$peer_file" --template "$tmp/current.json"
+    --output "$tmp/updated.json" --outbounds-output "$tmp/outbounds.json")
+  [[ -z $probe_url ]] || build_args+=(--probe-url "$probe_url")
+  [[ -z $probe_interval ]] || build_args+=(--probe-interval "$probe_interval")
+  python3 "$BUILDER" "${build_args[@]}" \
     || die "Peer-файл или Xray template не прошли проверку."
 
   backup_dir=/etc/kit/cascade/backup
