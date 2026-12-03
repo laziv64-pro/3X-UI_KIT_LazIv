@@ -15,7 +15,7 @@ jobs:
       - name: ShellCheck
         run: shellcheck -S warning -e SC1090,SC2034,SC2211 scripts/*.sh scripts/laziv/*.sh tools/release.sh
       - name: Python
-        run: python3 -m py_compile scripts/kit-sub.py scripts/laziv/xray-cascade-config.py tools/test/network_detect_test.py tools/test/xray_cascade_config_test.py tools/test/cascade_script_security_test.py
+        run: python3 -m py_compile scripts/kit-sub.py scripts/laziv/xray-cascade-config.py tools/test/network_detect_test.py tools/test/xray_cascade_config_test.py tools/test/cascade_script_security_test.py tools/test/cascade_bootstrap_test.py
       - name: Синтаксис shell-скриптов LazIv
         run: bash -n scripts/laziv/*.sh
       - name: Диагностика сети и NAT
