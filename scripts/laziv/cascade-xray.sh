@@ -43,9 +43,10 @@ USAGE
 
 require_root() {
   [[ $EUID -eq 0 ]] || die "Запустите от root."
-  command -v jq >/dev/null 2>&1 || die "Нужен jq."
-  command -v curl >/dev/null 2>&1 || die "Нужен curl."
-  command -v python3 >/dev/null 2>&1 || die "Нужен python3."
+  local command_name
+  for command_name in jq curl python3 openssl ss ip getent; do
+    command -v "$command_name" >/dev/null 2>&1 || die "Не найдена команда $command_name."
+  done
   [[ -x $BUILDER ]] || die "Не найден генератор $BUILDER."
 }
 
