@@ -247,6 +247,8 @@ def build_client_config(
     if not isinstance(subjects, list) or any(not isinstance(item, str) for item in subjects):
         raise ConfigError("Xray template observatory.subjectSelector must be an array of strings")
     observatory["subjectSelector"] = sorted(set(subjects + observed_tags))
+    if "probeURL" not in observatory and "probeUrl" in observatory:
+        observatory["probeURL"] = observatory.pop("probeUrl")
     observatory.setdefault("probeURL", probe_url)
     observatory.setdefault("probeInterval", probe_interval)
     observatory.setdefault("enableConcurrency", True)
