@@ -54,10 +54,18 @@ bash scripts/laziv/cascade-xray.sh server \
 - создаёт отдельный inbound `LazIv RU-EU` через локальный API 3X-UI;
 - получает пару X25519 из панели и сохраняет private key только в базе/конфигурации EU;
 - генерирует UUID и shortId;
-- повторно использует SNI и REALITY target существующего VLESS/REALITY inbound, если он найден;
+- по умолчанию переиспользует SNI и REALITY target первого подходящего действующего VLESS/REALITY inbound;
 - сохраняет файл сопряжения по умолчанию в `/etc/kit/cascade/eu-peer.json` с правами `600`.
 
-Если на EU ещё нет подходящего REALITY inbound, передайте свои корректные параметры `--sni example.org --target example.org:443`. Не указывайте чужой SNI без понимания последствий: target должен быть достижимым TLS-сервисом и согласован с вашей конфигурацией REALITY.
+**Отдельный SNI/target поддерживается, но не обязателен.** Для отдельной пары передайте оба параметра:
+
+```bash
+bash scripts/laziv/cascade-xray.sh server \
+  --sni eu-transport.example.org \
+  --target eu-transport.example.org:443
+```
+
+Если передан только один параметр, второй будет взят из существующего REALITY inbound. Если оба переданы, поиск существующего профиля не требуется. Не указывайте чужой SNI без понимания последствий: target должен быть достижимым TLS-сервисом и согласован с вашей конфигурацией REALITY.
 
 `--open-firewall` добавляет правило только в уже активный UFW. UFW не активируется автоматически. Firewall у провайдера и NAT на внешнем маршрутизаторе эта команда не меняет.
 
