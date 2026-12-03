@@ -35,8 +35,16 @@ EU server:
 RU server:
   cascade-xray.sh client --peer-file PATH [--probe-url HTTPS_URL] [--probe-interval 30s] [--no-test]
 
+Bootstrap (Debian 13 only):
+  cascade-xray.sh bootstrap [--yes]
+
 Check:
   cascade-xray.sh test
+
+Bootstrap checks Debian 13, installs required tools, and, when the panel is
+absent, asks before delegating to the repository's supported installer with
+minimal REALITY protocol and without changing UFW. This installs the KIT base
+stack as well as 3X-UI; it does not configure the RU-EU cascade.
 
 Server creates a VLESS + REALITY + Vision inbound and a root-only peer bundle.
 By default, the server reuses the SNI and REALITY target from an existing
@@ -57,6 +65,73 @@ require_root() {
   [[ -r $BUILDER ]] || die "Не найден или недоступен для чтения генератор $BUILDER."
 }
 
+bootstrap_confirm() {
+  local answer
+  if [[ -t 0 ]]; then
+    printf 'Установить 3X-UI KIT (минимальный REALITY, без изменения UFW)? [y/N] ' >/dev/tty
+    IFS= read -r answer </dev/tty || answer=''
+    [[ $answer =~ ^([yY]|[yY][eE][sS]|[дД]|[дД]а)$ ]] || die "Установка отменена; сервер не изменён."
+  else
+    die "Нет интерактивного терминала. Для осознанного запуска используйте bootstrap --yes."
+  fi
+}
+
+cmd_bootstrap() {
+  local auto_yes=no os_id os_version arch package
+  local -a missing=()
+  while (($#)); do
+    case "$1" in
+      --yes) auto_yes=yes; shift ;;
+      -h|--help) usage; return 0 ;;
+      *) die "Неизвестный параметр bootstrap: $1" ;;
+    esac
+  done
+  [[ $EUID -eq 0 ]] || die "Запустите bootstrap от root."
+  [[ -r /etc/os-release ]] || die "Не найден /etc/os-release; требуется Debian 13."
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  os_id=${ID:-}
+  os_version=${VERSION_ID:-}
+  [[ $os_id == debian && $os_version == 13 ]] || die "Поддерживается только Debian 13 (Trixie); обнаружено: ${PRETTY_NAME:-неизвестно}."
+  arch=$(dpkg --print-architecture 2>/dev/null || true)
+  [[ $arch == amd64 || $arch == arm64 ]] || die "Поддерживаются только архитектуры amd64 и arm64; обнаружено: ${arch:-неизвестно}."
+  command -v systemctl >/dev/null 2>&1 || die "Для Debian 13 требуется systemd."
+  local systemd_version
+  systemd_version=$(systemctl --version 2>/dev/null | awk 'NR == 1 {print $2}')
+  [[ $systemd_version =~ ^[0-9]+$ ]] && ((systemd_version >= 247)) || die "Нужен systemd версии 247 или новее."
+
+  for package in jq curl python3 openssl iproute2; do
+    case "$package" in
+      iproute2) command -v ip >/dev/null 2>&1 && command -v ss >/dev/null 2>&1 && continue ;;
+      *) command -v "$package" >/dev/null 2>&1 && continue ;;
+    esac
+    missing+=("$package")
+  done
+  if ((${#missing[@]})); then
+    say "Устанавливаю системные зависимости: ${missing[*]}"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends "${missing[@]}"
+  fi
+
+  if [[ -f $XUI_ENV && -x /usr/local/x-ui/x-ui ]]; then
+    systemctl is-active --quiet x-ui || die "3X-UI найдена, но x-ui.service не активна. Сначала восстановите панель; bootstrap не переустанавливает её."
+    say "3X-UI KIT уже установлена и служба активна; повторной установки не будет."
+    return 0
+  fi
+  if [[ -e /usr/local/x-ui || -e $XUI_ENV ]]; then
+    die "Обнаружена частичная или сторонняя установка 3X-UI. Не трогаю её автоматически; сначала проверьте /usr/local/x-ui и $XUI_ENV."
+  fi
+
+  if [[ $auto_yes == no ]]; then bootstrap_confirm; fi
+  local installer="$HERE/../3x-ui.sh"
+  [[ -x $installer || -r $installer ]] || die "Не найден штатный установщик $installer."
+  say "Запускаю штатный установщик KIT: minimal REALITY, UFW не изменяется."
+  bash "$installer" --protocols minimal --no-ufw -y
+  [[ -f $XUI_ENV && -x /usr/local/x-ui/x-ui ]] || die "Установщик завершился, но файлы 3X-UI не обнаружены."
+  systemctl is-active --quiet x-ui || die "3X-UI установлена, но x-ui.service не активна."
+  say "Базовая установка завершена. Межсерверный inbound/outbound ещё не настроен."
+}
 load_panel() {
   [[ -r $XUI_ENV ]] || die "Нет $XUI_ENV. Сначала установите 3X-UI."
   # shellcheck disable=SC1090
@@ -428,6 +503,7 @@ main() {
   shift || true
   case "$command" in
     -h|--help|help) usage ;;
+    bootstrap) cmd_bootstrap "$@" ;;
     server) require_root; load_panel; cmd_server "$@" ;;
     client) require_root; load_panel; cmd_client "$@" ;;
     test) require_root; load_panel; cmd_test "$@" ;;
