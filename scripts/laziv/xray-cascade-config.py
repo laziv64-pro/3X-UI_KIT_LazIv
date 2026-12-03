@@ -185,15 +185,21 @@ def _vless_outbound(tag: str, address: str, peer: dict[str, Any]) -> dict[str, A
 def build_client_config(
     template: Any,
     peer_bundle: Any,
-    probe_url: str = DEFAULT_PROBE_URL,
-    probe_interval: str = DEFAULT_PROBE_INTERVAL,
+    probe_url: str | None = None,
+    probe_interval: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Merge the RU->EU transport objects into a 3X-UI Xray template."""
     if not isinstance(template, dict):
         raise ConfigError("Xray template must be a JSON object")
-    if not isinstance(probe_url, str) or not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9._~/%-]*", probe_url):
+    if probe_url is not None and (
+        not isinstance(probe_url, str)
+        or not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9._~/%-]*", probe_url)
+    ):
         raise ConfigError("probe_url must be an HTTPS URL without credentials or query")
-    if not isinstance(probe_interval, str) or not re.fullmatch(r"(?:[1-9][0-9]*)(?:s|m)", probe_interval):
+    if probe_interval is not None and (
+        not isinstance(probe_interval, str)
+        or not re.fullmatch(r"(?:[1-9][0-9]*)(?:s|m)", probe_interval)
+    ):
         raise ConfigError("probe_interval must be an integer number of seconds or minutes")
 
     peer = _validate_peer(peer_bundle)
@@ -249,8 +255,14 @@ def build_client_config(
     observatory["subjectSelector"] = sorted(set(subjects + observed_tags))
     if "probeURL" not in observatory and "probeUrl" in observatory:
         observatory["probeURL"] = observatory.pop("probeUrl")
-    observatory.setdefault("probeURL", probe_url)
-    observatory.setdefault("probeInterval", probe_interval)
+    if probe_url is not None:
+        observatory["probeURL"] = probe_url
+    else:
+        observatory.setdefault("probeURL", DEFAULT_PROBE_URL)
+    if probe_interval is not None:
+        observatory["probeInterval"] = probe_interval
+    else:
+        observatory.setdefault("probeInterval", DEFAULT_PROBE_INTERVAL)
     observatory.setdefault("enableConcurrency", True)
 
     # No routing rule is created here. User traffic stays on its current route
@@ -268,8 +280,8 @@ def main() -> int:
     build.add_argument("--template", required=True, help="current Xray template JSON")
     build.add_argument("--output", required=True, help="output Xray template JSON or - for stdout")
     build.add_argument("--outbounds-output", help="write only the generated transport outbounds")
-    build.add_argument("--probe-url", default=DEFAULT_PROBE_URL)
-    build.add_argument("--probe-interval", default=DEFAULT_PROBE_INTERVAL)
+    build.add_argument("--probe-url", default=None, help="HTTPS URL reachable through the EU exit (overrides template observatory probeURL)")
+    build.add_argument("--probe-interval", default=None, help="Xray observatory probe interval, e.g. 30s or 1m")
 
     args = parser.parse_args()
     try:
