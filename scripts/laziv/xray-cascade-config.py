@@ -91,7 +91,7 @@ def _validate_peer(peer: Any) -> dict[str, Any]:
         raise ConfigError("peer bundle uuid must be a valid UUID") from exc
 
     public_key = peer.get("public_key")
-    if not isinstance(public_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", public_key):
+    if not isinstance(public_key, str) or not re.fullmatch(r"[A-Za-z0-9_+=/-]{32,128}", public_key):
         raise ConfigError("peer bundle public_key is missing or malformed")
 
     short_id = peer.get("short_id")
