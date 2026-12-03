@@ -89,6 +89,17 @@ chmod 600 /root/eu-peer.json
 bash scripts/laziv/cascade-xray.sh client --peer-file /root/eu-peer.json
 ```
 
+По умолчанию Xray Observatory использует `https://www.google.com/generate_204` с интервалом `30s`. Важно, чтобы контрольный HTTPS-адрес был доступен **через EU outbound**; если этот адрес блокируется или нестабилен из сети EU, задайте свой endpoint:
+
+```bash
+bash scripts/laziv/cascade-xray.sh client \
+  --peer-file /root/eu-peer.json \
+  --probe-url https://YOUR-EU-REACHABLE-HOST/health \
+  --probe-interval 30s
+```
+
+Можно использовать любой контролируемый HTTPS endpoint без credentials и query string, который отвечает успешно через европейский выход. Не используйте URL, который требует авторизации в URL или зависит от клиентской DNS/маршрутизации RU.
+
 Команда:
 - получает действующий Xray template через локальный API панели;
 - валидирует peer bundle (UUID, X25519 public key, shortId, DNS name, глобальные IPv4/IPv6 endpoints);
