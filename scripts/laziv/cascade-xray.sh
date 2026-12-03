@@ -39,6 +39,8 @@ Check:
   cascade-xray.sh test
 
 Server creates a VLESS + REALITY + Vision inbound and a root-only peer bundle.
+By default, the server reuses the SNI and REALITY target from an existing
+VLESS/REALITY inbound. Set both --sni and --target to use a dedicated pair.
 Client adds the IPv6-first / IPv4-fallback transport to the Xray template.
 Neither command adds routing rules for user traffic.
 For NAT, provide public endpoint addresses and configure the provider firewall
