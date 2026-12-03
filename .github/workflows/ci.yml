@@ -15,13 +15,15 @@ jobs:
       - name: ShellCheck
         run: shellcheck -S warning -e SC1090,SC2034,SC2211 scripts/*.sh scripts/laziv/*.sh tools/release.sh
       - name: Python
-        run: python3 -m py_compile scripts/kit-sub.py scripts/laziv/xray-cascade-config.py tools/test/network_detect_test.py tools/test/xray_cascade_config_test.py
+        run: python3 -m py_compile scripts/kit-sub.py scripts/laziv/xray-cascade-config.py tools/test/network_detect_test.py tools/test/xray_cascade_config_test.py tools/test/cascade_script_security_test.py
       - name: Синтаксис shell-скриптов LazIv
         run: bash -n scripts/laziv/*.sh
       - name: Диагностика сети и NAT
         run: python3 tools/test/network_detect_test.py
       - name: VLESS/REALITY cascade config
         run: python3 tools/test/xray_cascade_config_test.py
+      - name: Защита секретов межсерверного транспорта
+        run: python3 tools/test/cascade_script_security_test.py
       - name: Генераторы
         run: node --test tools/test/*.test.js
       - name: Проверка копии для --restore (GNU grep и bash)
