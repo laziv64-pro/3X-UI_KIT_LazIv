@@ -146,6 +146,21 @@ class XrayCascadeConfigTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(MODULE.ConfigError):
                 self.build(peer=peer)
 
+    def test_custom_probe_url_and_interval_override_existing_values(self):
+        template = deepcopy(BASE_TEMPLATE)
+        template["observatory"] = {
+            "subjectSelector": ["existing"],
+            "probeURL": "https://old.example.net/ping",
+            "probeInterval": "60s",
+        }
+        config, _ = MODULE.build_client_config(
+            template, deepcopy(BASE_PEER),
+            probe_url="https://eu.example.net/health",
+            probe_interval="45s",
+        )
+        self.assertEqual(config["observatory"]["probeURL"], "https://eu.example.net/health")
+        self.assertEqual(config["observatory"]["probeInterval"], "45s")
+
     def test_probe_url_must_be_https_without_query(self):
         with self.assertRaises(MODULE.ConfigError):
             MODULE.build_client_config(deepcopy(BASE_TEMPLATE), deepcopy(BASE_PEER),
