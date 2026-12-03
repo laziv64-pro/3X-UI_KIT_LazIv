@@ -226,10 +226,17 @@ PY
     expiryTime: 0, total: 0
   }')
 
-  install -d -m 700 "$(dirname "$peer_file")"
-  local peer_tmp
-  peer_tmp=$(mktemp "$(dirname "$peer_file")/.eu-peer.XXXXXX")
+  local peer_dir peer_tmp
+  peer_dir=$(dirname -- "$peer_file")
+  if [[ $peer_dir == "." ]]; then
+    warn "Файл будет в текущем каталоге; убедитесь, что каталог доступен только администратору."
+  else
+    install -d -m 700 "$peer_dir"
+    chmod 700 "$peer_dir"
+  fi
+  peer_tmp=$(mktemp "$peer_dir/.eu-peer.XXXXXX")
   chmod 600 "$peer_tmp"
+  CLEANUP_PATH=$peer_tmp
   jq -nc --arg ipv4 "$ipv4" --arg ipv6 "$ipv6" --argjson port "$public_port" \
     --arg id "$user_id" --arg pub "$public_key" --arg sid "$short_id" --arg sni "$sni" '{
       schema_version: 1, transport: "vless-reality", role: "eu-exit",
@@ -247,6 +254,7 @@ PY
   inbound_id=$(jq -r '.obj.id // empty' <<<"$response")
   [[ -n $inbound_id ]] || { rm -f "$peer_tmp"; die "Inbound создан, но API не вернула ID."; }
   mv -f "$peer_tmp" "$peer_file"
+  CLEANUP_PATH=""
   chmod 600 "$peer_file"
 
   if [[ $open_firewall == yes ]]; then
