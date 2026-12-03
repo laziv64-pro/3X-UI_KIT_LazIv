@@ -72,7 +72,7 @@ load_panel() {
   local scheme
   for scheme in https http; do
     API="$scheme://127.0.0.1:$XUI_PANEL_PORT$suffix/panel/api"
-    if curl -fsSk -m 5 -o /dev/null -H @<(printf 'Authorization: Bearer %s\\n' "$XUI_API_TOKEN") \
+    if curl -fsSk -m 5 -o /dev/null -H @<(printf 'Authorization: Bearer %s\n' "$XUI_API_TOKEN") \
       "$API/server/getNewUUID" 2>/dev/null; then return 0; fi
   done
   die "Локальная API 3X-UI не отвечает. Проверьте x-ui.service и токен."
@@ -81,10 +81,10 @@ load_panel() {
 api_raw() { # GET|POST path [JSON body]
   local method=$1 path=$2 body=${3:-'{}'} response
   if [[ $method == GET ]]; then
-    response=$(curl -sSk -m 20 -H @<(printf 'Authorization: Bearer %s\\n' "$XUI_API_TOKEN") "$API/$path") \
+    response=$(curl -sSk -m 20 -H @<(printf 'Authorization: Bearer %s\n' "$XUI_API_TOKEN") "$API/$path") \
       || die "Нет ответа API: $path"
   else
-    response=$(curl -sSk -m 30 -H @<(printf 'Authorization: Bearer %s\\n' "$XUI_API_TOKEN") \
+    response=$(curl -sSk -m 30 -H @<(printf 'Authorization: Bearer %s\n' "$XUI_API_TOKEN") \
       -H 'Content-Type: application/json' -X "$method" --data-binary "$body" "$API/$path") \
       || die "Нет ответа API: $path"
   fi
@@ -96,7 +96,7 @@ api_raw() { # GET|POST path [JSON body]
 api_post_file() { # path JSON-file
   local path=$1 json_file=$2 response
   [[ -r $json_file ]] || die "Не найден временный JSON для API: $path"
-  response=$(curl -sSk -m 30 -H @<(printf 'Authorization: Bearer %s\\n' "$XUI_API_TOKEN") \
+  response=$(curl -sSk -m 30 -H @<(printf 'Authorization: Bearer %s\n' "$XUI_API_TOKEN") \
     -H 'Content-Type: application/json' --data-binary "@$json_file" "$API/$path") \
     || die "Нет ответа API: $path"
   [[ $(jq -r '.success // false' <<<"$response") == true ]] || \
@@ -327,7 +327,7 @@ get_xray_wrapper() {
 update_xray_template() { # template-file test URL
   local template_file=$1 test_url=$2 response
   [[ -r $template_file ]] || { warn "Не найден Xray template: $template_file"; return 1; }
-  response=$(curl -sSk -m 40 -H @<(printf 'Authorization: Bearer %s\\n' "$XUI_API_TOKEN") \
+  response=$(curl -sSk -m 40 -H @<(printf 'Authorization: Bearer %s\n' "$XUI_API_TOKEN") \
     -F "xraySetting=<$template_file" -F "outboundTestUrl=$test_url" "$API/xray/update") \
     || { warn "Ошибка запроса xray/update."; return 1; }
   [[ $(jq -r '.success // false' <<<"$response") == true ]] || {
@@ -370,7 +370,7 @@ cmd_client() {
 
   if [[ $no_test == no ]]; then
     local test_response
-    test_response=$(curl -sSk -m 90 -H @<(printf 'Authorization: Bearer %s\\n' "$XUI_API_TOKEN") \
+    test_response=$(curl -sSk -m 90 -H @<(printf 'Authorization: Bearer %s\n' "$XUI_API_TOKEN") \
       -F "outbounds=<$tmp/outbounds.json" -F "mode=real" "$API/xray/testOutbounds" || true)
     if [[ $(jq -r '.success // false' <<<"$test_response" 2>/dev/null || true) == true ]]; then
       say "Предварительная проверка outbound выполнена; результаты:"
@@ -400,7 +400,7 @@ cmd_test() {
   CLEANUP_PATH=$tmp
   jq -c '[.xraySetting.outbounds[]? | select(.tag == "laziv-eu-v6" or .tag == "laziv-eu-v4")]' <<<"$wrapper" >"$tmp"
   [[ $(jq 'length' "$tmp") -gt 0 ]] || die "LazIv VLESS outbound не найден. Сначала выполните client."
-  response=$(curl -sSk -m 90 -H @<(printf 'Authorization: Bearer %s\\n' "$XUI_API_TOKEN") \
+  response=$(curl -sSk -m 90 -H @<(printf 'Authorization: Bearer %s\n' "$XUI_API_TOKEN") \
     -F "outbounds=<$tmp" -F "mode=real" "$API/xray/testOutbounds") \
     || die "Ошибка вызова xray/testOutbounds."
   [[ $(jq -r '.success // false' <<<"$response") == true ]] \
