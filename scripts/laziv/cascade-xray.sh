@@ -88,6 +88,17 @@ api_raw() { # GET|POST path [JSON body]
   printf '%s' "$response"
 }
 
+api_post_file() { # path JSON-file
+  local path=$1 json_file=$2 response
+  [[ -r $json_file ]] || die "Не найден временный JSON для API: $path"
+  response=$(curl -sSk -m 30 -H "Authorization: Bearer $XUI_API_TOKEN" \
+    -H 'Content-Type: application/json' --data-binary "@$json_file" "$API/$path") \
+    || die "Нет ответа API: $path"
+  [[ $(jq -r '.success // false' <<<"$response") == true ]] || \
+    die "API $path: $(jq -r '.msg // .message // .' <<<"$response" | head -c 400)"
+  printf '%s' "$response"
+}
+
 api_obj() {
   local response
   response=$(api_raw "$@")
@@ -198,7 +209,8 @@ if not 1 <= int(target.rsplit(":", 1)[1]) <= 65535:
     raise SystemExit(1)
 PY
 
-  local keys private_key public_key user_id client_email short_id settings stream body response
+  local keys private_key public_key user_id client_email short_id response
+  local server_tmp auth_file settings_file stream_file body_file peer_tmp
   keys=$(api_obj GET server/getNewX25519Cert)
   private_key=$(jq -r '.privateKey // empty' <<<"$keys")
   public_key=$(jq -r '.publicKey // empty' <<<"$keys")
@@ -206,28 +218,49 @@ PY
   user_id=$(cat /proc/sys/kernel/random/uuid)
   client_email="laziv-ru-eu-${user_id:0:8}"
   short_id=$(openssl rand -hex 8)
-  settings=$(jq -nc --arg id "$user_id" --arg email "$client_email" '{
-    clients: [{id: $id, email: $email, enable: true, flow: "xtls-rprx-vision"}],
+
+  # All generated authentication material lives in a root-only directory.
+  # Secrets are read from files by jq/curl, never passed as process arguments.
+  install -d -m 700 /etc/kit/cascade
+  chmod 700 /etc/kit/cascade
+  server_tmp=$(mktemp -d /etc/kit/cascade/.eu-build.XXXXXX)
+  chmod 700 "$server_tmp"
+  CLEANUP_PATH=$server_tmp
+  auth_file="$server_tmp/auth.json"
+  settings_file="$server_tmp/settings.json"
+  stream_file="$server_tmp/stream.json"
+  body_file="$server_tmp/inbound.json"
+
+  printf '{"uuid":"%s","privateKey":"%s"}\\n' "$user_id" "$private_key" >"$auth_file"
+  chmod 600 "$auth_file"
+  jq -nc --slurpfile auth "$auth_file" --arg email "$client_email" '{
+    clients: [{id: $auth[0].uuid, email: $email, enable: true, flow: "xtls-rprx-vision"}],
     decryption: "none", fallbacks: []
-  }')
-  stream=$(jq -nc --arg sni "$sni" --arg target "$target" --arg sid "$short_id" \
-    --arg private "$private_key" --arg public "$public_key" '{
+  }' >"$settings_file"
+  chmod 600 "$settings_file"
+
+  jq -nc --slurpfile auth "$auth_file" --arg sni "$sni" --arg target "$target" \
+    --arg sid "$short_id" --arg public "$public_key" '{
       network: "tcp", security: "reality", externalProxy: [],
       realitySettings: {
         show: false, xver: 0, target: $target, serverNames: [$sni],
-        privateKey: $private, minClientVer: "", maxClientVer: "", maxTimediff: 0,
+        privateKey: $auth[0].privateKey, minClientVer: "", maxClientVer: "", maxTimediff: 0,
         shortIds: [$sid],
         settings: {publicKey: $public, fingerprint: "chrome", serverName: "", spiderX: "/"}
       },
       tcpSettings: {acceptProxyProtocol: false, header: {type: "none"}}
-    }')
-  body=$(jq -nc --arg remark "$REMARK" --argjson port "$port" --arg settings "$settings" --arg stream "$stream" '{
-    remark: $remark, enable: true, listen: "", port: $port, protocol: "vless",
-    settings: $settings, streamSettings: $stream, sniffing: "{\"enabled\":false}",
-    expiryTime: 0, total: 0
-  }')
+    }' >"$stream_file"
+  chmod 600 "$stream_file"
 
-  local peer_dir peer_tmp
+  jq -nc --arg remark "$REMARK" --argjson port "$port" \
+    --slurpfile settings "$settings_file" --slurpfile stream "$stream_file" '{
+      remark: $remark, enable: true, listen: "", port: $port, protocol: "vless",
+      settings: ($settings[0] | tojson), streamSettings: ($stream[0] | tojson),
+      sniffing: "{\\"enabled\\":false}", expiryTime: 0, total: 0
+    }' >"$body_file"
+  chmod 600 "$body_file"
+
+  local peer_dir
   peer_dir=$(dirname -- "$peer_file")
   if [[ $peer_dir == "." ]]; then
     warn "Файл будет в текущем каталоге; убедитесь, что каталог доступен только администратору."
@@ -235,27 +268,26 @@ PY
     install -d -m 700 "$peer_dir"
     chmod 700 "$peer_dir"
   fi
-  peer_tmp=$(mktemp "$peer_dir/.eu-peer.XXXXXX")
-  chmod 600 "$peer_tmp"
-  CLEANUP_PATH=$peer_tmp
-  jq -nc --arg ipv4 "$ipv4" --arg ipv6 "$ipv6" --argjson port "$public_port" \
-    --arg id "$user_id" --arg pub "$public_key" --arg sid "$short_id" --arg sni "$sni" '{
-      schema_version: 1, transport: "vless-reality", role: "eu-exit",
-      endpoints: ((if $ipv6 != "" then {ipv6: $ipv6} else {} end)
-                  + (if $ipv4 != "" then {ipv4: $ipv4} else {} end)),
-      port: $port, uuid: $id, public_key: $pub, short_id: $sid,
-      server_name: $sni, flow: "xtls-rprx-vision"
-    }' >"$peer_tmp"
 
-  if ! response=$(api_raw POST inbounds/add "$body"); then
-    rm -f "$peer_tmp"
-    die "3X-UI не создала межсерверный inbound; временный peer-файл удалён."
+  if ! response=$(api_post_file inbounds/add "$body_file"); then
+    die "3X-UI не создала межсерверный inbound; временные секреты будут удалены."
   fi
   local inbound_id
   inbound_id=$(jq -r '.obj.id // empty' <<<"$response")
-  [[ -n $inbound_id ]] || { rm -f "$peer_tmp"; die "Inbound создан, но API не вернула ID."; }
+  [[ -n $inbound_id ]] || die "Inbound создан, но API не вернула ID."
+
+  peer_tmp=$(mktemp "$peer_dir/.eu-peer.XXXXXX")
+  chmod 600 "$peer_tmp"
+  jq -nc --arg ipv4 "$ipv4" --arg ipv6 "$ipv6" --argjson port "$public_port" \
+    --slurpfile auth "$auth_file" --arg pub "$public_key" --arg sid "$short_id" --arg sni "$sni" '{
+      schema_version: 1, transport: "vless-reality", role: "eu-exit",
+      endpoints: ((if $ipv6 != "" then {ipv6: $ipv6} else {} end)
+                  + (if $ipv4 != "" then {ipv4: $ipv4} else {} end)),
+      port: $port, uuid: $auth[0].uuid, public_key: $pub, short_id: $sid,
+      server_name: $sni, flow: "xtls-rprx-vision"
+    }' >"$peer_tmp"
+  chmod 600 "$peer_tmp"
   mv -f "$peer_tmp" "$peer_file"
-  CLEANUP_PATH=""
   chmod 600 "$peer_file"
 
   if [[ $open_firewall == yes ]]; then
